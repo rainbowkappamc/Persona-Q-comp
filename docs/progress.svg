@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="96" viewBox="0 0 680 96" role="img" aria-label="Discovered function reconstruction: 1.66%">
+  <title>Discovered function reconstruction: 1.66%</title>
+  <rect width="680" height="96" rx="8" fill="#20252d"/>
+  <text x="16" y="21" fill="#e6edf3" font-family="Verdana,sans-serif" font-size="13">Discovered function inventory (not whole-game coverage)</text>
+  <rect x="16" y="31" width="648" height="10" rx="4" fill="#454c56"/>
+  <rect x="16" y="31" width="10.74" height="10" rx="4" fill="#2ea043"/>
+  <text x="16" y="58" fill="#e6edf3" font-family="Verdana,sans-serif" font-size="14">12 / 724 reconstructed (1.66%)</text>
+  <text x="16" y="79" fill="#aab6c2" font-family="Verdana,sans-serif" font-size="12">3 original ARM parity-tested (0.41%) | 12 partial | 671 candidates</text>
+</svg>

@@ -1,19 +1,34 @@
-# Decompilation plan
+# Persona Q USA reconstruction roadmap
 
-## Phase 1: preserve and map (current)
-The cartridge, compressed ExeFS code, decoded code and section addresses are the reference. Do not modify originals. Keep SHA-256, byte offsets and guest addresses attached to findings. The ELF is only a container for analysis; the original ARM/Thumb instructions are unchanged. Source path strings name original modules, not necessarily code boundaries. symbols.csv distinguishes reviewed entries, translated routines and constructor-table targets.
+## Current checkpoint (December 2026)
 
-## Phase 2: recover executable structure
-- Trace the ARM entry at 0x00100000 and Thumb transition at 0x00100d60. BSS clearing, relative constructor walk, empty absolute constructor walk and a 16-bit cursor reader are already translated. Follow initialization, main dispatch, task queues, allocator and application state. Preserve literal pools and distinguish instructions from data.
-- Use actual original source strings and cross-references to anchor modules; locate vtables, constructor bodies, RTTI if present, and globals. Don't assign original class names to guessed layouts. Record size, offset, caller, callee and ARM/Thumb mode before moving a function to its final C99 file.
-- Represent C++ classes as C99 structs with explicit this pointers, vtables and lifetime functions where required. Use uint32_t for guest addresses/handles and fixed-width fields. Keep host pointers separate. Validate structure offsets with C99 compile-time checks. No C++ runtime assumed.
+- Original USA title 0004000000123400, ARM/Thumb reference executable, 7,722 CPK entries, 243 source-path references and 670 unique constructor targets indexed.
+- C99 startup, scheduler and texture routines partially recovered. Three leaf routines have 38 original-ARM comparison cases; other host tests are not instruction parity.
+- Reproducible 3DS boot/texture demo produces CIA, CXI, ELF, 3DSX and assets under `exports/3ds/` from a decrypted original CCI/3DS or CIA. CIA includes a small self-contained RomFS/data.cpk containing original stored texture members. 3DSX uses an adjacent .assets file. Output title ID remains 000400000F7A9D00.
+- Dual-screen rendering is provisional; the supplied original CTPK/STEX/TMX data is used unchanged. Software ETC1, framebuffer composition, CPK/CRILAYLA and service adapters are reimplementations, not proven retail routine translations. The user's later local display fix has not been supplied. No full retail gameplay, full-ROM matching, or independent console/emulator validation is claimed.
 
-## Phase 3: reconstruct platform-independent subsystems
-- Start with original archive and resource-loading routines (AsdSDK Sys/File, game system/shared). The CPK TOC and CRILAYLA asset extraction tool already provide data access; native C99 runtime archive/decoder still to be implemented from original routines.
-- Identify script VM, messages, tasks, map/dungeon exploration and battle modules from their own call graphs, filenames and table references. Decode existing BF, BAM, TBL, model and texture formats directly rather than inventing asset formats. File extensions are evidence of naming only until parsed.
-- Identify rendering/input/audio/save/network 3DS dependencies. Keep original calculations/logic independent of host OS and provide explicit adapters for services. Do not pretend SVCs, GPU or SDK functions are already supported.
+## Phase 1 — inventory and evidence (ongoing)
 
-## Phase 4: verification and rebuild
-- Unit-test each C99 function with inputs and outputs derived from the original routine; compare ARM build assembly and runtime behavior where possible. Behavioral equivalence is the first target. Bit-identical retail matching may require the original compiler and ABI, not identified here.
-- Track original address, ARM/Thumb mode, bounds, evidence and tests per function. Keep untranslated original bytes referenced in the analysis ELF. Do not count unverified stubs as complete.
-- Only after the application and data loaders are recovered, choose a real executable target and linking strategy. No Windows or 3DS runtime port is assumed at this phase.
+- Preserve original dump hashes, extracted ARM/Thumb code and section addresses. Never commit copyrighted original assets or executable bytes.
+- `make inspect`, `make index`, `make reference` produce local analysis inputs. Load reference.elf in Ghidra as ARM little-endian 32-bit v6; use the existing symbol-import script. Record real function entry, mode, boundaries, cross-references and evidence before naming functions.
+- `config/functions.csv` is the persistent reviewed/candidate inventory. It is initially seeded from the 670 unique constructor addresses plus individually documented startup, runtime and texture entries. Constructor targets are candidates, not verified implementations; full executable function enumeration remains outstanding. Expand the inventory from reviewed Ghidra exports; do not count source strings or literal data as functions.
+- Run `python tools/progress.py` after updating the inventory. The README SVG and JSON derive from the same data. Do not inflate progress with adapters, guessed names, incomplete routines or duplicate addresses. See [progress rules](progress.md).
+
+## Phase 2 — recover application startup and resource path (next)
+
+1. Follow callback registration at 0x10138c, phase-1 application allocation at 0x102450, and 0x103eec dispatch. Identify the actual application update function, state transitions and original object layouts before building the title flow.
+2. Resolve original memory/allocator dependencies (0x1012b0, 0x104638, 0x104658), service initialization and scheduler callbacks. Reconstruct complete functions with explicit guest/host pointer handling; compare return values, writes and callback effects.
+3. Trace original archive opening 0x104684 from 0x101eb8, then resource lifetimes, texture creation/upload, sprite coordinates, UVs and filtering. Compare current native decoder/presentation with original behavior; replace provisional components only when supported by evidence.
+4. Establish original title/logo and disclaimer sequence, input, screen selection and timing. Verify against an original-game capture and test on Citra/hardware when available.
+
+## Phase 3 — original gameplay subsystems (planned)
+
+- Recover script VM and messages (BF/BAM/TBL as identified by actual file signatures and call graphs), font and UI rendering, input/save, audio and resource management.
+- Trace dungeon navigation, map/grid, movement, encounters and battle command dispatch, turn order, damage, skills, effects and results. Recover original tables and layouts instead of inventing gameplay behavior.
+- Progressively integrate each recovered subsystem into the 3DS target, retaining a host-testable C99 core. No new platform target until requested.
+
+## Phase 4 — parity and completeness (continuous)
+
+- Use fixed-width types, explicit this pointers and vtables, C99 layout assertions, documented guest addresses. Preserve original function behavior; label guesses and incomplete service boundaries.
+- For each original function: document address/mode, name (analyst label unless proven), source symbol, test and status. Run host unit tests, original instruction parity where practical, compare build outputs and record actual platform tests separately.
+- Track whole-game coverage only after a credible executable-wide function inventory exists. Matching compiled retail bytes is a distinct future metric, not the current reconstruction percentage.

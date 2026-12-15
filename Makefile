@@ -31,3 +31,9 @@ parity:
 	mkdir -p build
 	$(CC) $(CFLAGS) -shared -fPIC -Iinclude src/runtime/dispatch.c -o build/runtime_parity.so
 	$(PYTHON) tests/arm_leaf_parity.py build/runtime_parity.so
+
+.PHONY: progress progress-check
+progress:
+	$(PYTHON) tools/progress.py
+progress-check:
+	$(PYTHON) tools/progress.py --check

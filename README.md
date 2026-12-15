@@ -1,5 +1,9 @@
 # Persona Q (USA) reverse-engineering workspace
 
+[![Discovered function reconstruction progress](docs/progress.svg)](docs/progress.md)
+
+[Roadmap](docs/plan.md) · [Function inventory](config/functions.csv) · [Progress data](docs/progress.json) · [Session handoff](AGENTS.md)
+
 Independent C99-first project. Original game binaries and assets remain local. The source tree follows paths found in Persona Q's executable.
 
 ## Verified contents
@@ -7,7 +11,7 @@ Independent C99-first project. Original game binaries and assets remain local. T
 - Decompressed executable: 4,837,376 bytes.
 - data.cpk: 7,722 indexed members.
 - 243 original source-path references and 670 relative constructor entries.
-- Four C99 routines reconstructed and host-tested. No playable or matching build yet.
+- Partial C99 startup, scheduler and texture reconstruction; see the tracked progress above. No playable or matching retail build yet.
 
 ## Reproduce
 Requires Python 3.8+, C99 compiler, make and LLVM tools (clang, ld.lld, llvm-objcopy, llvm-objdump).
