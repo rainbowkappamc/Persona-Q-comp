@@ -11,3 +11,5 @@ __pycache__/
 /config/constructors.csv
 /config/symbols.csv
 /asm/*.s
+
+/exports/

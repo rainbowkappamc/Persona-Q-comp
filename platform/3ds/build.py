@@ -11,6 +11,7 @@ from prepare_assets import prepare, find_rom
 
 ROOT = Path(__file__).resolve().parent
 BIN = ROOT / 'llvm' / 'bin'
+EXPORTS = ROOT.parents[1] / 'exports' / '3ds'
 SOURCES = ('src/entry.S', 'src/main.c', 'src/runtime/startup.c', 'src/runtime/dispatch.c', 'src/runtime/assets.c', 'src/runtime/cpk.c', 'src/runtime/display.c',
            'src/asdsdk/Sys/Graphics/texture/AsdGxTexture.c',
            'src/asdsdk/Sys/Graphics/texture/AsdTexTMX.c',
@@ -64,11 +65,12 @@ def main():
         run(sys.executable, '-B', 'pack_3dsx.py', elf, work / 'pq_boot.3dsx')
         run(sys.executable, '-B', 'pack_assets.py', assets, work / 'pq_boot.assets')
         # Keep previous valid outputs if compilation or packaging failed.
-        os.replace(elf, ROOT / elf.name)
-        os.replace(cia, ROOT / cia.name)
+        EXPORTS.mkdir(parents=True, exist_ok=True)
+        os.replace(elf, EXPORTS / elf.name)
+        os.replace(cia, EXPORTS / cia.name)
         for suffix in ('.cxi', '.3dsx', '.assets'):
-            os.replace(work / ('pq_boot'+suffix), ROOT / ('pq_boot'+suffix))
-    print('Build successful: pq_boot.cia, .cxi, .elf, .3dsx, .assets', flush=True)
+            os.replace(work / ('pq_boot'+suffix), EXPORTS / ('pq_boot'+suffix))
+    print(f'Build successful: {EXPORTS} (pq_boot.cia, .cxi, .elf, .3dsx, .assets)', flush=True)
 
 if __name__ == '__main__':
     try:

@@ -19,7 +19,7 @@ set "RESULT=%ERRORLEVEL%"
 :finish
 if "%RESULT%"=="0" (
     echo.
-    echo Build completed: pq_boot.cia, pq_boot.3dsx, pq_boot.assets
+    echo Build completed: exports\3ds\pq_boot.cia, .cxi, .elf, .3dsx, .assets
 ) else (
     echo.
     echo Build failed. Existing output, if any, was not rebuilt.
