@@ -1,0 +1,13 @@
+/baserom/*
+!/baserom/.gitkeep
+/extracted/*
+!/extracted/.gitkeep
+/build/
+__pycache__/
+*.gpr
+*.rep/
+/config/cpk_files.csv
+/config/source_paths.csv
+/config/constructors.csv
+/config/symbols.csv
+/asm/*.s
