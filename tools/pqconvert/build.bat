@@ -23,7 +23,7 @@ if errorlevel 1 goto failed
 set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%CSC%" set "CSC=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
 if exist "%CSC%" (
-  "%CSC%" /nologo /target:winexe /platform:anycpu /optimize+ /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll /out:pqconvert.winforms.exe src/PQConvertForm.cs
+  "%CSC%" /nologo /target:winexe /platform:anycpu /optimize+ /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll /out:"%~dp0pqconvert.winforms.exe" "%~dp0src\PQConvertForm.cs"
   if errorlevel 1 goto failed
 ) else (
   echo WinForms compiler unavailable. The launcher will try the installed .NET Framework when opened.
