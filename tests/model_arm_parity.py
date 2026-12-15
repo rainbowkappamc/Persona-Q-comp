@@ -8,16 +8,18 @@ assert hashlib.sha256(code).hexdigest()=='2c35a688f9f5df986105b5ca0a24756642fc0b
 MASK=0xffffffff; BASE=0x100000; STACK=0x900000; END=0xdead0000
 class Mem:
     def __init__(self,asset=b'',initial=None): self.asset=asset; self.data=dict(initial or {});self.writes=[]
-    def rd(self,a):
-        if a in self.data:return self.data[a]
+    def rd(self,a,n=4):
+        if a in self.data:return self.data[a] & ((1<<(8*n))-1)
         if BASE<=a<=BASE+len(code)-4:return struct.unpack_from('<I',code,a-BASE)[0]
-        if 0x2000000<=a<=0x2000000+len(self.asset)-4:return struct.unpack_from('<I',self.asset,a-0x2000000)[0]
+        if 0x2000000<=a<=0x2000000+len(self.asset)-4:return int.from_bytes(self.asset[a-0x2000000:a-0x2000000+n],'little')
         raise AssertionError(f'unmapped {a:08x}')
     def wr(self,a,v):self.data[a]=v&MASK;self.writes.append((a,v&MASK))
-def execute(entry,args,m):
+def execute(entry,args,m,regs=None,stop=END):
     r=[0]*16;r[:len(args)]=args;r[13]=STACK;r[14]=END;s=[0]*32;pc=entry;z=False
+    if regs:
+        for k,v in regs.items():r[k]=v
     for _ in range(1000):
-        if pc==END:return r[0]
+        if pc==stop:return r[0]
         w=m.rd(pc);r[15]=pc+8;pc+=4;cond=w>>28
         assert cond in (0,1,14),hex(w)
         if (cond==0 and not z) or (cond==1 and z):continue
@@ -49,9 +51,9 @@ def execute(entry,args,m):
             for j in range(w&255):m.wr(a+j*4,s[d+j])
             continue
         if w&0x0c000000==0x04000000:
-            assert not w&(1<<25) and w&(1<<24) and not w&(1<<21) and not w&(1<<22),hex(w)
+            assert not w&(1<<25) and w&(1<<24) and not w&(1<<21)  ,hex(w)
             a=(r[(w>>16)&15]+(w&4095)*(1 if w&(1<<23) else -1))&MASK;d=(w>>12)&15
-            if w&(1<<20):r[d]=m.rd(a)
+            if w&(1<<20):r[d]=m.rd(a,1 if w&(1<<22) else 4)
             else:m.wr(a,r[d])
             continue
         assert w&0x0c000000==0,hex(w)
@@ -59,7 +61,11 @@ def execute(entry,args,m):
         if w&(1<<25):
             v=w&255;rot=((w>>8)&15)*2;y=((v>>rot)|(v<<(32-rot)))&MASK
         else:
-            assert w&0x70==0,hex(w);y=(r[w&15]<<((w>>7)&31))&MASK
+            assert w&0x10==0,hex(w)
+            sh=(w>>7)&31;kind=(w>>5)&3
+            if kind==0:y=(r[w&15]<<sh)&MASK
+            elif kind==1:y=r[w&15]>>(sh or 32)
+            else:raise AssertionError(hex(w))
         if op in (0,8):out=x&y
         elif op in (2,10):out=x-y
         elif op==4:out=x+y
@@ -79,7 +85,7 @@ lib=C.CDLL(str(pathlib.Path(sys.argv[2]).resolve()));cases=0
 def check(name,entry,args,initial=None,asset=b'',void=False,flags=False):
     global cases
     a=Mem(asset,initial);b=Mem(asset,initial);expected=execute(entry,args,a)
-    rd=READ(lambda _,p,n:b.rd(p));wr=WRITE(lambda _,p,n,v:b.wr(p,v));call=CALL(lambda *_:0);ctx=Runtime(None,rd,wr,call)
+    rd=READ(lambda _,p,n:b.rd(p,n));wr=WRITE(lambda _,p,n,v:b.wr(p,v));call=CALL(lambda *_:0);ctx=Runtime(None,rd,wr,call)
     f=getattr(lib,name);f.argtypes=([C.c_uint32]*len(args)) if flags else [C.POINTER(Runtime)]+[C.c_uint32]*len(args);f.restype=None if void else C.c_uint32
     result=f(*args) if flags else f(C.byref(ctx),*args)
     if not void:assert result==expected,(name,result,expected)
@@ -95,7 +101,9 @@ for v in [0,1,0xffffffff,0x12345678]:
 check('pq_model_identity',0x33a8b8,[0x800000],void=True)
 check('pq_model_entry',0x1874ac,[0x800000,0],{0x800000:0x810000,0x810020:0})
 for filename in sys.argv[3:]:
-    asset=pathlib.Path(filename).read_bytes();off=asset.index(b'CGFX');asset=asset[off:];root=0x2000000;wrap=0x800000
+    asset=pathlib.Path(filename).read_bytes();root=0x2000000;wrap=0x800000
+    off=check('pq_model_container',0x17d3b8,[root,0],asset=asset)-root
+    assert asset[off:off+4]==b'CGFX';asset=asset[off:]
     n=check('pq_model_count',0x1878f4,[wrap],{wrap:root},asset)
     assert n<10000
     entries=[]
@@ -104,11 +112,37 @@ for filename in sys.argv[3:]:
         shapes=check('pq_model_shape_count',0x187950,[wrap],{wrap:a},asset)
         meshes=check('pq_model_mesh_count',0x18bfd0,[wrap],{wrap:a},asset)
         assert shapes<1024 and meshes<1024
+        check('pq_model_mesh_span',0x18a880,[wrap+16,wrap],{wrap:a},asset,void=True)
         for j in range(shapes):
             sh=check('pq_model_shape',0x187670,[wrap,j],{wrap:a},asset)
             assert asset[sh-root+4:sh-root+8]==b'SOBJ'
             attrs=check('pq_shape_attribute_count',0x187910,[wrap],{wrap:sh},asset)
             assert attrs<32
-            for k in range(attrs):check('pq_shape_attribute',0x1875a4,[wrap,k],{wrap:sh},asset)
+            check('pq_model_attribute_span',0x1829c4,[wrap+16,wrap],{wrap:sh},asset,void=True)
+            check('pq_model_primitive_set_span',0x182bf4,[wrap+16,wrap],{wrap:sh},asset,void=True)
+            def word(a):return struct.unpack_from('<I',asset,a-root)[0]
+            def rel(a):return (a+word(a))&MASK
+            for ps_i in range(word(sh+0x2c)):
+                ps=rel(rel(sh+0x30)+ps_i*4)
+                check('pq_model_primitive_span',0x1828f0,[wrap+16,wrap],{wrap:ps},asset,void=True)
+                for pr_i in range(word(ps+12)):
+                    pr=rel(rel(ps+16)+pr_i*4)
+                    check('pq_model_face_span',0x1828b8,[wrap+16,wrap],{wrap:pr},asset,void=True)
+            for k in range(attrs):
+                at=check('pq_shape_attribute',0x1875a4,[wrap,k],{wrap:sh},asset)
+                if word(at)==0x40000002:
+                    d=check('pq_model_descriptor_count',0x187920,[wrap],{wrap:at},asset)
+                    for j in range(d):check('pq_model_descriptor',0x1875d4,[wrap,j],{wrap:at},asset)
     print(pathlib.Path(filename).name,'CGFX offset',hex(off),'model count',n,'record offsets',','.join(entries))
+# Compare the conditional 16-bit index setup block (initial packet fields
+# already populated by 0048a290..0048a298). Check final memory, not stack.
+for typ in (0x1401,0x1403,0x1405):
+    for count in (0,1,6,7857,15714,0xffffffff):
+        for off in (0,0x100,0x7fffffff):
+            out=0x810000;face=0x820000;init={out:off,out+8:count,face:typ,face+8:count}
+            a=Mem(initial=init);b=Mem(initial=init)
+            execute(0x48a29c,[],a,{0:off,1:count,4:out,5:face},stop=0x48a2bc)
+            rd=READ(lambda _,p,n:b.rd(p,n));wr=WRITE(lambda _,p,n,v:b.wr(p,v));call=CALL(lambda *_:0);rt=Runtime(None,rd,wr,call)
+            f=lib.pq_model_index_fields;f.argtypes=[C.POINTER(Runtime),C.c_uint32,C.c_uint32,C.c_uint32];f.restype=None;f(C.byref(rt),out,face,off)
+            assert a.data==b.data;cases+=1
 print(f'{cases} original ARM/VFP parity cases passed')

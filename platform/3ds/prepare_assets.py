@@ -171,8 +171,33 @@ def write_catalog(path,entries):
             if len(name)>=120:raise ValueError('Asset path too long')
             out.write(s.pack('<64s120sI',label,name,index))
 
-def prepare(image,assets,stored):
-    with image.open('rb') as f:
+def model_entries(path,raw):
+    # 0017d3b8: ATBC +0x14 -> MDLSIGN, +0x80 -> CGFX.
+    if len(raw)<32 or len(raw)>2*1024*1024:return []
+    off=0
+    if raw[:4]==b'ATBC':
+        p=u32(raw,0x14)
+        if p>len(raw)-128 or raw[p:p+7]!=b'MDLSIGN':return []
+        off=p+128
+    if len(raw)-off<0x9c or raw[off:off+6]!=b'CGFX\xff\xfe':return []
+    count=u32(raw,off+0x1c);length=u32(raw,off+12)
+    if not 0<count<=1024 or length>len(raw)-off or length<0x9c:return []
+    return [(Path(path).name+(' #%d'%i if count>1 else ''),path,i) for i in range(count)]
+
+def prepare(image,assets,stored,exclude_extracted=False,model_filter=None):
+    import fnmatch
+    models=[];graphics=[];music=[];max_pcm=0
+    assets.mkdir(parents=True,exist_ok=True)
+    if exclude_extracted:
+        (assets/'debug').mkdir(exist_ok=True)
+        (assets/'debug/lightweight.bin').write_bytes(b'PQSM')
+        # Only explicitly supplied ROM is read, for the verified DSP component.
+        if image is not None:
+            with image.open('rb') as f:
+                _,_,code_base,header,unit=ncch(f,image.stat().st_size)
+                prepare_dsp(f,code_base,header,unit,assets)
+    else:
+      with image.open('rb') as f:
         rbase,rlen,code_base,header,unit=ncch(f,image.stat().st_size)
         base,n=get_cpk(f,rbase,rlen)
         prepare_dsp(f,code_base,header,unit,assets)
@@ -180,12 +205,12 @@ def prepare(image,assets,stored):
         rows=packet(f,base,toc,b'TOC ');index={}
         for row in rows:
             path='/'.join(x for x in (row.get('DirName'),row.get('FileName')) if x and x!='<NULL>')
-            if path in PATHS+(BGM_ACB,BGM_AWB) or path.lower().endswith(('.ctpk','.adx')):
+            if path in PATHS+(BGM_ACB,BGM_AWB) or path.lower().endswith(('.ctpk','.adx')) or (path.lower().endswith(('.bam','.bcmdl')) and row['ExtractSize']<=2*1024*1024 and (not model_filter or any(fnmatch.fnmatchcase(path,p) for p in model_filter))):
                 row['_origin']=origin
                 if path in index: raise ValueError('Duplicate asset '+path)
                 index[path]=row
         graphics=[];loose=[];loose_pcm=0
-        for path in sorted(set(PATHS)|{x for x in index if x.lower().endswith(('.ctpk','.adx'))}):
+        for path in sorted(set(PATHS)|{x for x in index if x.lower().endswith(('.ctpk','.adx','.bam','.bcmdl'))}):
             if path not in index: raise ValueError('Missing '+path)
             row=index[path];offset=origin+row['FileOffset'];length=row['FileSize']
             if offset+length>n: raise ValueError('CPK member exceeds archive')
@@ -198,6 +223,10 @@ def prepare(image,assets,stored):
             elif path.lower().endswith('.adx'):
                 if not adx_supported(raw[:56],len(raw)):continue
                 loose.append((Path(path).name,path,0xffffffff));loose_pcm=max(loose_pcm,4*s.unpack_from('>I',raw,12)[0] if s.unpack_from('>I',raw,12)[0]<=0x800000 else 2*1024*1024)
+            elif path.lower().endswith(('.bam','.bcmdl')):
+                entries=model_entries(path,raw)
+                if not entries:continue
+                models.extend(entries)
             dst=assets/path;dst.parent.mkdir(parents=True,exist_ok=True);dst.write_bytes(raw)
             if compressed.startswith(b'CRILAYLA') and not path.lower().endswith('.adx'):
                 dst=stored/path;dst.parent.mkdir(parents=True,exist_ok=True);dst.write_bytes(compressed)
@@ -207,11 +236,15 @@ def prepare(image,assets,stored):
     additions=REPO/'assets'
     if additions.is_dir():
         for src in sorted(additions.rglob('*')):
-            if not src.is_file() or src.suffix.lower() not in ('.adx','.ctpk'):continue
+            if not src.is_file() or src.suffix.lower() not in ('.adx','.ctpk','.bam','.bcmdl'):continue
             name='custom/'+src.relative_to(additions).as_posix();raw=src.read_bytes()
             if src.suffix.lower()=='.adx':
                 if not adx_supported(raw[:56],len(raw)):continue
                 music.append((src.name,name,0xffffffff));max_pcm=max(max_pcm,4*s.unpack_from('>I',raw,12)[0] if s.unpack_from('>I',raw,12)[0]<=0x800000 else 2*1024*1024)
+            elif src.suffix.lower() in ('.bam','.bcmdl'):
+                entries=model_entries(name,raw)
+                if not entries:continue
+                models.extend(entries)
             else:
                 entries=texture_entries(name,raw)
                 if not entries:continue
@@ -219,6 +252,8 @@ def prepare(image,assets,stored):
             dst=assets/name;dst.parent.mkdir(parents=True,exist_ok=True);dst.write_bytes(raw)
     music.sort(key=lambda e:(e[0].lower(),e[1],e[2]));graphics.sort(key=lambda e:(e[1],e[2]))
     write_catalog(assets/'debug/music.lst',music);write_catalog(assets/'debug/graphics.lst',graphics)
+    write_catalog(assets/'debug/models.lst',sorted(models,key=lambda e:(e[1],e[2])))
+    print('Model test:',len(models),'BAM/BCMDL entries',flush=True)
     (assets/'debug/pcm_capacity.bin').write_bytes(s.pack('<I',max_pcm))
     print('PCM capacity:',max_pcm,flush=True)
     print('Graphic test:',len(graphics),'CTPK textures; Music test:',len(music),'ADX entries',flush=True)
@@ -226,5 +261,5 @@ def prepare(image,assets,stored):
 
 if __name__=='__main__':
     import argparse
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('rom',type=Path,nargs='?');p.add_argument('--assets',type=Path,required=True);p.add_argument('--stored',type=Path,required=True);a=p.parse_args()
-    prepare(a.rom or find_rom(),a.assets,a.stored)
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('rom',type=Path,nargs='?');p.add_argument('--assets',type=Path,required=True);p.add_argument('--stored',type=Path,required=True);p.add_argument('--exclude-extracted',action='store_true');p.add_argument('--model-filter',action='append');a=p.parse_args()
+    prepare(a.rom or (None if a.exclude_extracted else find_rom()),a.assets,a.stored,a.exclude_extracted,a.model_filter)

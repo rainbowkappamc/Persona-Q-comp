@@ -16,11 +16,12 @@ SOURCES = ('src/entry.S', 'src/main.c', 'src/runtime/startup.c', 'src/runtime/di
            'src/asdsdk/Sys/Graphics/texture/AsdGxTexture.c',
            'src/asdsdk/Sys/Graphics/texture/AsdTexTMX.c',
            'src/asdsdk/Sys/Graphics/texture/AsdTexTGA.c',
-           'src/asdsdk/Sys/Graphics/texture/PqTextureDecode.c')
+           'src/asdsdk/Sys/Graphics/texture/PqTextureDecode.c',
+           'src/runtime/model_memory.c','../../src/asdsdk/Sys/Graphics/gfx/AsdGfxModel.c','../../tools/pqview/src/model.c')
 FLAGS = ('--target=arm-none-eabi', '-mcpu=mpcore', '-marm', '-std=c99',
          '-Os', '-Wall', '-Wextra', '-Werror', '-ffreestanding', '-fno-builtin',
          '-ffunction-sections', '-fdata-sections', '-nostdinc',
-         '-isystem', 'llvm/freestanding/include', '-Iinclude')
+         '-isystem', 'llvm/freestanding/include', '-Iinclude','-I../../include','-I../../tools/pqview/include','-DPQ_NATIVE=1','-mfpu=vfp','-mfloat-abi=softfp')
 
 def run(*args):
     subprocess.run([str(x) for x in args], cwd=ROOT, check=True)
@@ -30,8 +31,10 @@ def main():
     parser.add_argument('--host-tools', action='store_true',
                         help='Use Clang/LLD on PATH instead (for non-Windows testing).')
     parser.add_argument('--rom', type=Path, help='Original decrypted US Persona Q CCI or CIA')
+    parser.add_argument('--exclude-extracted', action='store_true', help='Custom assets only; --rom is optional and provides just DSP firmware.')
+    parser.add_argument('--model-filter',action='append',help='Limit extracted BAM/BCMDL paths using glob patterns; repeatable.')
     args = parser.parse_args()
-    rom = args.rom.resolve() if args.rom else find_rom()
+    rom = args.rom.resolve() if args.rom else (None if args.exclude_extracted else find_rom())
     if args.host_tools:
         clang = shutil.which('clang')
         lld = shutil.which('ld.lld')
@@ -49,7 +52,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='pq_build_', dir=ROOT) as work:
         work = Path(work)
         assets = work / 'assets'
-        prepare(rom, assets, work / 'cpk_stored')
+        prepare(rom, assets, work / 'cpk_stored',args.exclude_extracted,args.model_filter)
         objects = []
         for i, src in enumerate(SOURCES):
             obj = work / ('unit%d.o' % i)

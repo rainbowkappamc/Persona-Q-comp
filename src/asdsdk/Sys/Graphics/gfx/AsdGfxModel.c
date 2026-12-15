@@ -47,3 +47,35 @@ uint32_t pq_model_shape(PqRuntime *r,uint32_t w,uint32_t i){return pq_model_rela
 uint32_t pq_shape_attribute_count(PqRuntime *r,uint32_t w){return rd(r,rd(r,w)+0x38);}
 uint32_t pq_shape_attribute(PqRuntime *r,uint32_t w,uint32_t i){return pq_model_relative(r,pq_model_relative(r,rd(r,w)+0x3c)+4*i);}
 uint32_t pq_model_mesh_count(PqRuntime *r,uint32_t w){return rd(r,rd(r,w)+0xb4);}
+
+/* Original 0017d3b8, 0030b424. Non-ATBC is returned unchanged. */
+uint32_t pq_model_container(PqRuntime *r,uint32_t a,uint32_t length_out){
+    uint32_t p;static const char sig[]="MDLSIGN";unsigned i;
+    if(rd(r,a)!=0x43425441u)return a;
+    p=a+rd(r,a+0x14);
+    for(i=0;i<7;i++)if(r->read(r->ctx,p+i,1)!=(uint8_t)sig[i])return 0;
+    if(length_out)wr(r,length_out,rd(r,p+8));
+    return p+0x80;
+}
+/* Original 0018a880, 001829c4, 00182bf4, 001828f0, 001828b8.
+ * Exact output range stores from their leaf constructors. */
+static void range(PqRuntime*r,uint32_t out,uint32_t w,uint32_t co,uint32_t po){
+    uint32_t a=rd(r,w),n=rd(r,a+co),p=pq_model_relative(r,a+po);
+    wr(r,out,p);wr(r,out+4,p+4*n);
+}
+void pq_model_mesh_span(PqRuntime*r,uint32_t out,uint32_t w){range(r,out,w,180,184);}
+void pq_model_attribute_span(PqRuntime*r,uint32_t out,uint32_t w){range(r,out,w,56,60);}
+void pq_model_primitive_set_span(PqRuntime*r,uint32_t out,uint32_t w){range(r,out,w,44,48);}
+void pq_model_primitive_span(PqRuntime*r,uint32_t out,uint32_t w){range(r,out,w,12,16);}
+void pq_model_face_span(PqRuntime*r,uint32_t out,uint32_t w){range(r,out,w,0,4);}
+/* 00187920 / 001875d4. */
+uint32_t pq_model_descriptor_count(PqRuntime*r,uint32_t w){return rd(r,rd(r,w)+0x28);}
+uint32_t pq_model_descriptor(PqRuntime*r,uint32_t w,uint32_t i){return pq_model_relative(r,pq_model_relative(r,rd(r,w)+0x2c)+4*i);}
+
+/* 0048a294..0048a2b8: index address/count fields of PICA draw packet.
+ * Caller provides the already resolved byte offset. */
+void pq_model_index_fields(PqRuntime*r,uint32_t out,uint32_t face,uint32_t offset){
+    uint32_t bytes=rd(r,face+8),type=rd(r,face);
+    wr(r,out,offset);wr(r,out+8,bytes);
+    if(type==0x1403u){wr(r,out,offset|0x80000000u);wr(r,out+8,bytes>>1);}
+}

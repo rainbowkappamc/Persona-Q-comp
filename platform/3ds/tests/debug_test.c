@@ -23,6 +23,7 @@ static void check_layout(PqDebug *d){
  reference_string(30,41,0xffff,d->graphics?"Test graphics: [On]":"Test graphics: [Off]");
  reference_string(30,52,0xffff,"Music Test...");
  reference_string(30,63,0xffff,"Graphic Test...");
+ reference_string(30,74,0xffff,"Model Test...");
  reference_string(10,30+11*d->selected,0x04df,">");
  memset(frame,0x5a,sizeof(frame));pq_debug_draw(frame+1,d,1);
  assert(frame[0]==0x5a&&frame[sizeof(frame)-1]==0x5a);
@@ -44,7 +45,7 @@ int main(void){
  memset(frame,0x5a,sizeof(frame));memset(original,0x42,sizeof(original));
  pq_debug_draw(frame+1,&d,1);assert(frame[0]==0x5a&&frame[sizeof(frame)-1]==0x5a);
  check_layout(&d);
- { PqDebug sample=d; for(unsigned i=0;i<16;i++){sample.selected=i&3;sample.music=(i>>2)&1;sample.graphics=(i>>3)&1;check_layout(&sample);} }
+ { PqDebug sample=d; for(unsigned i=0;i<20;i++){sample.selected=i%5;sample.music=(i/5)&1;sample.graphics=(i/10)&1;check_layout(&sample);} }
  assert(pixel(0,0)==0&&pixel(319,239)==0);
  assert(original[0]==0x42&&original[sizeof(original)-1]==0x42);
  pq_debug_input(&d,0,&g);assert(pq_debug_input(&d,PQ_KEY_START|PQ_KEY_A,&g)==(PQ_DEBUG_REDRAW|PQ_DEBUG_VISIBILITY)&&!d.opened&&!g);
@@ -67,6 +68,9 @@ int main(void){
  pq_debug_input(&m,PQ_KEY_DOWN,&g);pq_debug_input(&m,0,&g);pq_debug_input(&m,PQ_KEY_A,&g);assert(m.submenu==2);pq_debug_input(&m,0,&g);
  pq_debug_input(&m,PQ_KEY_UP,&g);assert(m.cursor[1]==759);pq_debug_input(&m,0,&g);
  assert(pq_debug_input(&m,PQ_KEY_A,&g)&PQ_DEBUG_PICK_GRAPHICS);assert(m.requested[1]==759&&!g);
+ pq_debug_input(&m,0,&g);pq_debug_input(&m,PQ_KEY_B,&g);pq_debug_input(&m,0,&g);pq_debug_input(&m,PQ_KEY_DOWN,&g);pq_debug_input(&m,0,&g);m.count[2]=2;assert(m.selected==4);pq_debug_input(&m,PQ_KEY_A,&g);assert(m.submenu==3);pq_debug_input(&m,0,&g);assert(pq_debug_input(&m,PQ_KEY_A,&g)&PQ_DEBUG_PICK_MODEL);assert(m.requested[2]==0);
+ shared[4]=7;shared[41]=0xffb00060;assert(pq_debug_read_circle(shared)==0xffb00060);
+ memset(frame,0x5a,sizeof(frame));pq_debug_draw_missing(frame+1,"sound/dsp_component.bin");assert(frame[0]==0x5a&&frame[sizeof(frame)-1]==0x5a&&pixel(0,0)==0&&pixel(319,239)==0);
  }
  puts("Debug menu: modal input, held keys, independent toggles, framebuffer bounds, HID ring and DSP enable: PASS");return 0;
 }

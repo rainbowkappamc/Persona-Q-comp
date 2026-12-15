@@ -14,4 +14,13 @@ uint32_t pq_model_shape(PqRuntime *,uint32_t wrapper,uint32_t index);
 uint32_t pq_shape_attribute_count(PqRuntime *,uint32_t wrapper);
 uint32_t pq_shape_attribute(PqRuntime *,uint32_t wrapper,uint32_t index);
 uint32_t pq_model_mesh_count(PqRuntime *,uint32_t wrapper);
+uint32_t pq_model_container(PqRuntime *,uint32_t,uint32_t);
+void pq_model_mesh_span(PqRuntime *,uint32_t,uint32_t);
+void pq_model_attribute_span(PqRuntime *,uint32_t,uint32_t);
+void pq_model_primitive_set_span(PqRuntime *,uint32_t,uint32_t);
+void pq_model_primitive_span(PqRuntime *,uint32_t,uint32_t);
+void pq_model_face_span(PqRuntime *,uint32_t,uint32_t);
+uint32_t pq_model_descriptor_count(PqRuntime *,uint32_t);
+uint32_t pq_model_descriptor(PqRuntime *,uint32_t,uint32_t);
+void pq_model_index_fields(PqRuntime *,uint32_t,uint32_t,uint32_t);
 #endif

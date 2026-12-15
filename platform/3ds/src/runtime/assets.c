@@ -3,7 +3,7 @@
 #define MISSING 0x50510002u
 /* Immutable archive directory. Keep the common 3DSX directory resident;
  * large directories fall back to bounded contiguous scans. Single runtime thread. */
-#define DIRECTORY_RECORDS 1024u
+#define DIRECTORY_RECORDS 4096u
 static unsigned char directory[DIRECTORY_RECORDS*PQ_ASSET_RECORD];
 static PqAssets directory_owner;
 static uint32_t directory_valid;

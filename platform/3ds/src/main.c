@@ -7,6 +7,8 @@
 #include "pq_audio.h"
 #include "pq_dsp.h"
 #include "pq_debug.h"
+#include "pqview_model.h"
+#define MISSING 0x50510002u
 extern volatile uint32_t pq_service_list, pq_arglist, pq_runflags;
 volatile uint32_t pq_assets_result = 0xffffffffu;
 volatile uint32_t pq_assets_count = 0;
@@ -94,10 +96,23 @@ static uint64_t last_swap[2];
 static volatile uint32_t *hid_shared;
 volatile uint32_t pq_debug_result=0xffffffffu, pq_debug_opened, pq_debug_music=1, pq_debug_graphics=1, pq_game_pressed;
 static PqDebug debug_menu;
-static PqDebugEntry catalogs[2][PQ_DEBUG_MAX_ENTRIES];
+static PqDebugEntry catalogs[3][PQ_DEBUG_MAX_ENTRIES];
 static uint32_t music_select(uint32_t index);
 static uint32_t music_stop(void);
 static uint32_t graphic_select(uint32_t index);
+static uint32_t model_select(uint32_t index);
+static void model_tick(void);
+static uint32_t music_start(uint32_t srv,const PqAssets *assets);
+static uint32_t service_manager,lightweight,fatal_shown;
+static const char *fatal_asset;
+static ViewModel model;
+static ViewCamera camera;
+static uint8_t *model_pages[2];
+static uint32_t model_pixels[200u*120u];
+static uint64_t model_last;
+static uint32_t model_dirty;
+static uint32_t required_find(const PqAssets *a,const char *path,PqAssetEntry *e){uint32_t r=pq_assets_find(a,path,e);if(r==MISSING)fatal_asset=path;return r;}
+
 extern volatile uint32_t pq_audio_result;
 static uint32_t alloc_linear(uint32_t *out,uint32_t size) {
     register uint32_t a __asm__("r0")=0x10003u;
@@ -139,6 +154,8 @@ static uint32_t debug_start(uint32_t srv){
     blank_fb=(uint8_t *)(uintptr_t)addr;debug_fb=blank_fb+0x47000u;
     debug_back=debug_fb+0x39000u;top_back=debug_back+0x39000u;
     for(i=0;i<400u*240u*3u;i++)blank_fb[i]=0;
+    r=alloc_linear(&addr,0x8e000u);if(r)return r;
+    model_pages[0]=(uint8_t *)(uintptr_t)addr;model_pages[1]=model_pages[0]+0x47000u;
     hid_shared=(volatile uint32_t *)0x10002000u;
     return 0;
 }
@@ -173,6 +190,7 @@ static uint32_t display_start(uint32_t srv) {
     /* 0x47000 top allocation, 0x39000 bottom allocation; separate pages. */
     r=alloc_linear(&address,0x80000u);if(r) return r;
     top_fb=(uint8_t *)(uintptr_t)address;bottom_fb=top_fb+0x47000u;
+    for(uint32_t i=0;i<0x80000u;i++)top_fb[i]=0;
     return 0;
 }
 static uint32_t present_one(uint32_t screen,uint8_t *fb,uint32_t width) {
@@ -254,7 +272,7 @@ static uint32_t debug_present(uint32_t screen,uint8_t *fb){
 }
 static void debug_tick(void){
     uint32_t game=0,changes;
-    if(!hid_shared)return;
+    if(!hid_shared||fatal_asset)return;
     changes=pq_debug_input(&debug_menu,pq_debug_read_pad(hid_shared,debug_menu.previous),&game);
     pq_game_pressed=game;pq_debug_opened=debug_menu.opened;pq_debug_music=debug_menu.music;pq_debug_graphics=debug_menu.graphics;
     if(changes&PQ_DEBUG_PICK_MUSIC){
@@ -269,7 +287,10 @@ static void debug_tick(void){
     if(changes&PQ_DEBUG_PICK_GRAPHICS){
         debug_menu.error=graphic_select(debug_menu.requested[1])!=0;
     }
-    if(changes&PQ_DEBUG_GRAPHICS)debug_present(0,debug_menu.graphics?top_fb:blank_fb);
+    if(changes&PQ_DEBUG_PICK_MODEL)debug_menu.error=model_select(debug_menu.requested[2])!=0;
+    if(fatal_asset)return;
+    if(debug_menu.opened&&debug_menu.submenu==3){model_tick();}
+    else if(visible_fb[0]==model_pages[0]||visible_fb[0]==model_pages[1]||(changes&PQ_DEBUG_GRAPHICS))debug_present(0,debug_menu.graphics?top_fb:blank_fb);
     if(changes&PQ_DEBUG_REDRAW){
         if(debug_menu.opened){
             uint8_t *old;
@@ -324,7 +345,7 @@ static uint32_t display_assets(const PqAssets *a) {
     static const char *const paths[]={"title/fiction.ctpk","battle/panel/bokosuka/cutin_001.ctpk"};
     PqAssetEntry e;PqTextureInfo info;uint32_t j,r;
     for(j=0;j<2;j++) {
-        r=pq_assets_find(a,paths[j],&e);if(r) return r;
+        r=required_find(a,paths[j],&e);if(r) return r;
         if(e.size>sizeof(texture_input)) return PQ_TEX_CAPACITY;
         r=pq_assets_read(a,&e,0,texture_input,e.size);if(r) return r;
         r=(uint32_t)pq_texture_info(texture_input,e.size,0,&info);if(r) return r;
@@ -487,8 +508,9 @@ static uint32_t music_stop(void){
 static uint32_t music_select(uint32_t index){
     const PqAssets *assets=&music_assets;PqAssetEntry entry;PqWave wave;PqAdx adx;
     uint32_t r,i,frames0=0,frames1=0;volatile uint8_t *source;
-    if(index>=debug_menu.count[0]||!dsp_ready)return PQ_AUDIO_INVALID;
-    r=pq_assets_find(assets,catalogs[0][index].path,&entry);if(r)return r;
+    if(index>=debug_menu.count[0])return PQ_AUDIO_INVALID;
+    if(!dsp_ready){r=music_start(service_manager,assets);if(r)return r;}
+    r=required_find(assets,catalogs[0][index].path,&entry);if(r)return r;
     if(catalogs[0][index].index==PQ_DEBUG_NONE){wave.offset=0;wave.size=entry.size;}
     else {r=pq_awb_find(assets,&entry,catalogs[0][index].index,&wave);if(r)return r;}
     r=pq_adx_open(assets,&entry,&wave,&adx);if(r)return r;
@@ -516,7 +538,7 @@ static uint32_t music_select(uint32_t index){
 }
 static uint32_t catalog_load(const PqAssets *assets,uint32_t kind,const char *path){
     PqAssetEntry e;uint32_t r,i,j,n;
-    r=pq_assets_find(assets,path,&e);if(r)return r;
+    r=required_find(assets,path,&e);if(r)return r;
     if(e.size%sizeof(PqDebugEntry)||e.size>sizeof(catalogs[kind]))return PQ_AUDIO_INVALID;
     r=pq_assets_read(assets,&e,0,catalogs[kind],e.size);if(r)return r;
     n=e.size/sizeof(PqDebugEntry);
@@ -524,18 +546,18 @@ static uint32_t catalog_load(const PqAssets *assets,uint32_t kind,const char *pa
         PqDebugEntry *v=&catalogs[kind][i];
         v->label[sizeof(v->label)-1]=0;v->path[sizeof(v->path)-1]=0;
         if(!kind&&v->index==1u){const char *t="BGM_001";for(j=0;t[j]&&t[j]==v->label[j];j++){}if(!t[j]&&!v->label[j])debug_menu.active[0]=i;}
-        if(kind&&v->index==0u){const char *t="title/fiction.ctpk";for(j=0;t[j]&&t[j]==v->path[j];j++){}if(!t[j]&&!v->path[j])debug_menu.active[1]=i;}
+        if(kind==1&&v->index==0u){const char *t="title/fiction.ctpk";for(j=0;t[j]&&t[j]==v->path[j];j++){}if(!t[j]&&!v->path[j])debug_menu.active[1]=i;}
     }
     debug_menu.count[kind]=n;
-    if(debug_menu.active[kind]==PQ_DEBUG_NONE&&n)debug_menu.active[kind]=0;
-    if(n)debug_menu.cursor[kind]=debug_menu.active[kind];
+    if(kind!=2&&debug_menu.active[kind]==PQ_DEBUG_NONE&&n)debug_menu.active[kind]=0;
+    if(n&&debug_menu.active[kind]!=PQ_DEBUG_NONE)debug_menu.cursor[kind]=debug_menu.active[kind];
     return 0;
 }
 static uint32_t graphic_select(uint32_t index){
     PqAssetEntry e;PqTextureInfo info;uint32_t r,i,draw_w,draw_h;
     const PqDebugEntry *v;const char *fiction="title/fiction.ctpk";
     if(index>=debug_menu.count[1])return PQ_TEX_INVALID;
-    v=&catalogs[1][index];r=pq_assets_find(&music_assets,v->path,&e);if(r)return r;
+    v=&catalogs[1][index];r=required_find(&music_assets,v->path,&e);if(r)return r;
     if(e.size>sizeof(texture_input))return PQ_TEX_CAPACITY;
     r=pq_assets_read(&music_assets,&e,0,texture_input,e.size);if(r)return r;
     r=(uint32_t)pq_texture_info(texture_input,e.size,v->index,&info);if(r)return r;
@@ -553,9 +575,36 @@ static uint32_t graphic_select(uint32_t index){
     {uint8_t *old=top_fb;top_fb=top_back;top_back=old;}
     debug_menu.active[1]=index;return 0;
 }
+static uint32_t model_select(uint32_t index){
+    PqAssetEntry e;uint32_t r;const PqDebugEntry *v;
+    if(index>=debug_menu.count[2])return PQ_TEX_INVALID;
+    v=&catalogs[2][index];r=required_find(&music_assets,v->path,&e);if(r)return r;
+    if(e.size>sizeof(texture_input))return PQ_TEX_CAPACITY;
+    r=pq_assets_read(&music_assets,&e,0,texture_input,e.size);if(r)return r;
+    view_model_free(&model);debug_menu.active[2]=PQ_DEBUG_NONE;
+    if(!view_model_open((ViewFile){texture_input,e.size},v->index,&model))return PQ_TEX_INVALID;
+    camera=(ViewCamera){0,0,0,0};debug_menu.active[2]=index;model_dirty=1;return 0;
+}
+/* User-facing orbit preview, not a claim of original shader or skeletal execution.
+ * Render at 200x120 and present through the existing protected LCD page swap. */
+static void model_tick(void){
+    uint32_t pos,x,y,c;int32_t dx,dy;uint8_t *page;uint64_t now=display_ticks();
+    if(!model.nv||!model_pages[0])return;
+    if(now-model_last<22000000u && !model_dirty)return;
+    pos=pq_debug_read_circle(hid_shared);dx=(int16_t)pos;dy=(int16_t)(pos>>16);
+    if(dx>18||dx< -18){camera.yaw+=(float)dx*0.0015f;model_dirty=1;}
+    if(dy>18||dy< -18){camera.pitch+=(float)dy*0.0015f;if(camera.pitch>1.5f)camera.pitch=1.5f;if(camera.pitch< -1.5f)camera.pitch=-1.5f;model_dirty=1;}
+    if(camera.yaw>6.2831853f)camera.yaw-=6.2831853f;if(camera.yaw< -6.2831853f)camera.yaw+=6.2831853f;
+    if(!model_dirty && (visible_fb[0]==model_pages[0]||visible_fb[0]==model_pages[1]))return;
+    if(!view_model_render_camera(&model,model_pixels,200,120,camera,1)){debug_menu.error=1;return;}
+    display_retire(0);page=visible_fb[0]==model_pages[0]?model_pages[1]:model_pages[0];
+    for(x=0;x<400;x++)for(y=0;y<240;y++){uint8_t *d=page+3u*(x*240u+239u-y);c=model_pixels[(y/2u)*200u+x/2u];d[0]=(uint8_t)c;d[1]=(uint8_t)(c>>8);d[2]=(uint8_t)(c>>16);}
+    if(!debug_present(0,page))model_dirty=0;model_last=display_ticks();
+}
 static uint32_t music_start(uint32_t srv,const PqAssets *assets){
     PqAssetEntry entry;uint32_t r;
-    r=pq_assets_find(assets,"sound/dsp_component.bin",&entry);if(r)return r;
+    if(dsp_ready)return 0;
+    r=required_find(assets,"sound/dsp_component.bin",&entry);if(r)return r;
     if(entry.size!=sizeof(dsp_component))return PQ_AUDIO_INVALID;
     r=pq_assets_read(assets,&entry,0,dsp_component,sizeof(dsp_component));if(r)return r;
     /* Fixed half-MiB pool, independent of track duration or catalogue. */
@@ -565,7 +614,7 @@ static uint32_t music_start(uint32_t srv,const PqAssets *assets){
     else return PQ_AUDIO_INVALID;
     r=dsp_init(srv);if(r)return r;
     dsp_ready=1;
-    return music_select(debug_menu.active[0]);
+    return 0;
 }
 static void assets_close(void) {
     volatile uint32_t *c=ipc();if(!asset_file)return;
@@ -590,37 +639,44 @@ static uint32_t assets_smoke(uint32_t srv) {
     c[5]=internal?2u:3u; c[6]=n; c[7]=1; c[8]=0;
     c[9]=(1u<<14)|0x802u; c[10]=(uint32_t)(uintptr_t)empty;
     c[11]=(n<<14)|2u; c[12]=(uint32_t)(uintptr_t)(internal?(const void *)self_path:(const void *)path);
-    r=send(fs); if(r) return r; asset_file=c[3];
+    r=send(fs); if(r) {fatal_asset=internal?"RomFS/data.cpk":"pq_boot.assets";return r;} asset_file=c[3];
     c[0]=0x08040000u; r=send(asset_file); size=c[2];
     if(!r && c[3]) r=0x50510005u;
     if(!r && internal) { r=pq_romfs_cpk(&asset_file,sd_read,size,&base,&length); if(!r) r=pq_cpk_open(&a,&asset_file,sd_read,length,base); }
     else if(!r) r=pq_assets_open(&a,&asset_file,sd_read,size);
-    if(!r) { pq_assets_count=a.count; r=pq_assets_find(&a,"boot.bin",&e); }
+    if(!r) { pq_assets_count=a.count; r=required_find(&a,"boot.bin",&e); }
     if(!r && e.size!=sizeof(marker)) r=0x50510006u;
     if(!r) r=pq_assets_read(&a,&e,0,marker,sizeof(marker));
     if(!r && (marker[0]!='P'||marker[1]!='Q'||marker[2]!='O'||marker[3]!='K')) r=0x50510007u;
-    if(!r) { pq_texture_result=texture_smoke(&a); if(top_fb && bottom_fb) { r=display_assets(&a); } }
-    if(!r){music_assets=a;r=catalog_load(&a,0,"debug/music.lst");if(!r)r=catalog_load(&a,1,"debug/graphics.lst");}
+    if(!r) { lightweight=pq_assets_find(&a,"debug/lightweight.bin",&e)==0;
+        if(!lightweight){pq_texture_result=texture_smoke(&a);if(top_fb&&bottom_fb)r=display_assets(&a);}
+    }
+    if(!r){music_assets=a;r=catalog_load(&a,0,"debug/music.lst");if(!r)r=catalog_load(&a,1,"debug/graphics.lst");if(!r)r=catalog_load(&a,2,"debug/models.lst");}
     return r;
 }
 void pq_main(void) {
     uint32_t srv=0;
     pq_smoke_result=runtime_smoke()?0x50515331u:0xBAD00001u;
     pq_debug_init(&debug_menu);
-    (void)srv_start(&srv);
+    (void)srv_start(&srv);service_manager=srv;
     pq_graphics_result=display_start(srv);
     pq_assets_result=assets_smoke(srv);
     if(!pq_graphics_result) {
-        if(pq_assets_result) {
+        if(fatal_asset){pq_debug_draw_missing(bottom_fb,fatal_asset);fatal_shown=1;}
+        else if(pq_assets_result) {
             pq_display_error(top_fb,400,pq_assets_result);
             pq_display_error(bottom_fb,320,pq_assets_result);
         }
         pq_graphics_result=display_show();
     }
     if(!pq_graphics_result)pq_debug_result=debug_start(srv);
-    if(!pq_assets_result) pq_audio_result=music_start(srv,&music_assets);
+    if(!pq_assets_result&&!lightweight&&debug_menu.count[0]) pq_audio_result=music_select(debug_menu.active[0]);
     if(pq_assets_result)assets_close();
     for (;;) {
+        if(fatal_asset){
+            if(!fatal_shown&&debug_back){(void)music_stop();display_retire(1);pq_debug_draw_missing(debug_back,fatal_asset);if(!debug_present(1,debug_back))fatal_shown=1;}
+            sleep_thread();continue;
+        }
         debug_tick();
         if(dsp_ready) music_pump(); else sleep_ns(16666667u);
         if(gsp_shared) drain_relay();
