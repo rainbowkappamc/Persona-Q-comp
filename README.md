@@ -34,3 +34,5 @@ Build outputs are written to `exports/3ds/`.
 Current example: original fiction disclaimer and Yu portrait, with C99 runtime, partial texture reconstruction, native CPK/CRILAYLA and self-RomFS access. This is a boot/graphics demonstration, not a playable recompiled Persona Q.
 
 Local verification: rebuilt the last local CIA byte-for-byte from the original CCI (SHA-256 `41f69ea16efe2e953dda403e88c289ef734b14a6592f8c054e1da8fcb7999c4e`). Asset, RomFS/CPK and texture C99 tests passed. CIA-input extraction was checked with a synthetic decrypted CIA wrapper, not an actual retail CIA. Emulator/hardware launches and Windows builds were not independently tested; the user's subsequent local display fix has not been provided.
+
+test
