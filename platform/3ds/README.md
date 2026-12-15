@@ -13,3 +13,7 @@ This reproduces the last local source: fiction disclaimer at native pixels on to
 The boot test extracts the original compatible ADX BGM waveforms and the retail DSP component from the supplied USA executable, and submits stereo PCM16 via `dsp::DSP` on the same screen. CSND is no longer used. See [audio reconstruction](docs/audio.md) for the original audio archive, decoder, compatibility and test details. The native playback remains unverified.
 
 Internal debug menu: press START to open or close on the bottom screen, D-pad up/down to select, A to toggle, B to close. The music toggle stops/restarts the selected track; graphics toggles the test images. Music Test and Graphic Test let you select original ADX/CTPK assets. Drop additional compatible files into repository-root `assets/` and rebuild. See [debug menu notes](docs/debug-menu.md).
+
+## Model Test and smaller test builds
+
+See [native Model Test checkpoint](../../docs/native-model-test-wip.md) for the original-code evidence, preview controls, limitations and `build.bat --exclude-extracted` usage. The model preview is not yet the original GPU rendering pipeline.

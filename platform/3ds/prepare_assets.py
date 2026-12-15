@@ -205,12 +205,12 @@ def prepare(image,assets,stored,exclude_extracted=False,model_filter=None):
         rows=packet(f,base,toc,b'TOC ');index={}
         for row in rows:
             path='/'.join(x for x in (row.get('DirName'),row.get('FileName')) if x and x!='<NULL>')
-            if path in PATHS+(BGM_ACB,BGM_AWB) or path.lower().endswith(('.ctpk','.adx')) or (path.lower().endswith(('.bam','.bcmdl')) and row['ExtractSize']<=2*1024*1024 and (not model_filter or any(fnmatch.fnmatchcase(path,p) for p in model_filter))):
+            if path in PATHS+(BGM_ACB,BGM_AWB) or path.lower().endswith(('.ctpk','.adx')) or (path.lower().endswith(('.bam','.bcmdl','.cgfx')) and row['ExtractSize']<=2*1024*1024 and (not model_filter or any(fnmatch.fnmatchcase(path,p) for p in model_filter))):
                 row['_origin']=origin
                 if path in index: raise ValueError('Duplicate asset '+path)
                 index[path]=row
         graphics=[];loose=[];loose_pcm=0
-        for path in sorted(set(PATHS)|{x for x in index if x.lower().endswith(('.ctpk','.adx','.bam','.bcmdl'))}):
+        for path in sorted(set(PATHS)|{x for x in index if x.lower().endswith(('.ctpk','.adx','.bam','.bcmdl','.cgfx'))}):
             if path not in index: raise ValueError('Missing '+path)
             row=index[path];offset=origin+row['FileOffset'];length=row['FileSize']
             if offset+length>n: raise ValueError('CPK member exceeds archive')
@@ -223,7 +223,7 @@ def prepare(image,assets,stored,exclude_extracted=False,model_filter=None):
             elif path.lower().endswith('.adx'):
                 if not adx_supported(raw[:56],len(raw)):continue
                 loose.append((Path(path).name,path,0xffffffff));loose_pcm=max(loose_pcm,4*s.unpack_from('>I',raw,12)[0] if s.unpack_from('>I',raw,12)[0]<=0x800000 else 2*1024*1024)
-            elif path.lower().endswith(('.bam','.bcmdl')):
+            elif path.lower().endswith(('.bam','.bcmdl','.cgfx')):
                 entries=model_entries(path,raw)
                 if not entries:continue
                 models.extend(entries)
@@ -234,14 +234,21 @@ def prepare(image,assets,stored,exclude_extracted=False,model_filter=None):
         music,max_pcm=prepare_music(f,base,n,index,assets);music+=loose;max_pcm=max(max_pcm,loose_pcm)
     # Optional project-local additions, discovered at each build; no source edits.
     additions=REPO/'assets'
+    local_dsp=additions/'sound/dsp_component.bin'
+    target_dsp=assets/'sound/dsp_component.bin'
+    if exclude_extracted and not target_dsp.exists() and local_dsp.is_file():
+        raw=local_dsp.read_bytes()
+        if len(raw)!=0xc288 or hashlib.sha256(raw).hexdigest()!='944b40b54693f4b1d952be8487e9e91f667fc489f815790f3d3e89265fe089c4':
+            raise ValueError('Invalid local sound/dsp_component.bin (expected original US component)')
+        target_dsp.parent.mkdir(parents=True,exist_ok=True);target_dsp.write_bytes(raw)
     if additions.is_dir():
         for src in sorted(additions.rglob('*')):
-            if not src.is_file() or src.suffix.lower() not in ('.adx','.ctpk','.bam','.bcmdl'):continue
+            if not src.is_file() or src.suffix.lower() not in ('.adx','.ctpk','.bam','.bcmdl','.cgfx'):continue
             name='custom/'+src.relative_to(additions).as_posix();raw=src.read_bytes()
             if src.suffix.lower()=='.adx':
                 if not adx_supported(raw[:56],len(raw)):continue
                 music.append((src.name,name,0xffffffff));max_pcm=max(max_pcm,4*s.unpack_from('>I',raw,12)[0] if s.unpack_from('>I',raw,12)[0]<=0x800000 else 2*1024*1024)
-            elif src.suffix.lower() in ('.bam','.bcmdl'):
+            elif src.suffix.lower() in ('.bam','.bcmdl','.cgfx'):
                 entries=model_entries(name,raw)
                 if not entries:continue
                 models.extend(entries)
@@ -253,7 +260,7 @@ def prepare(image,assets,stored,exclude_extracted=False,model_filter=None):
     music.sort(key=lambda e:(e[0].lower(),e[1],e[2]));graphics.sort(key=lambda e:(e[1],e[2]))
     write_catalog(assets/'debug/music.lst',music);write_catalog(assets/'debug/graphics.lst',graphics)
     write_catalog(assets/'debug/models.lst',sorted(models,key=lambda e:(e[1],e[2])))
-    print('Model test:',len(models),'BAM/BCMDL entries',flush=True)
+    print('Model test:',len(models),'BAM/BCMDL/CGFX entries',flush=True)
     (assets/'debug/pcm_capacity.bin').write_bytes(s.pack('<I',max_pcm))
     print('PCM capacity:',max_pcm,flush=True)
     print('Graphic test:',len(graphics),'CTPK textures; Music test:',len(music),'ADX entries',flush=True)

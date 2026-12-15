@@ -50,11 +50,22 @@ def execute(entry,args,m,regs=None,stop=END):
             a=r[(w>>16)&15];d=((w>>12)&15)*2+((w>>22)&1)
             for j in range(w&255):m.wr(a+j*4,s[d+j])
             continue
+        # STRD immediate (ARM extra load/store encoding).
+        if w&0x0ff000f0==0x01c000f0:
+            a=(r[(w>>16)&15]+((w>>4)&0xf0)+(w&15))&MASK;d=(w>>12)&15
+            m.wr(a,r[d]);m.wr(a+4,r[d+1]);continue
+        # STMIA without writeback, used to emit consecutive PICA words.
+        if w&0x0ff00000==0x08800000:
+            a=r[(w>>16)&15]
+            for j in range(16):
+                if w&(1<<j):m.wr(a,r[j]);a+=4
+            continue
         if w&0x0c000000==0x04000000:
-            assert not w&(1<<25) and w&(1<<24) and not w&(1<<21)  ,hex(w)
+            assert not w&(1<<25) and w&(1<<24),hex(w)
             a=(r[(w>>16)&15]+(w&4095)*(1 if w&(1<<23) else -1))&MASK;d=(w>>12)&15
             if w&(1<<20):r[d]=m.rd(a,1 if w&(1<<22) else 4)
             else:m.wr(a,r[d])
+            if w&(1<<21):r[(w>>16)&15]=a
             continue
         assert w&0x0c000000==0,hex(w)
         op=(w>>21)&15;d=(w>>12)&15;x=r[(w>>16)&15]
@@ -71,6 +82,7 @@ def execute(entry,args,m,regs=None,stop=END):
         elif op==4:out=x+y
         elif op==12:out=x|y
         elif op==13:out=y
+        elif op==14:out=x&~y
         elif op==15:out=~y
         else:raise AssertionError(hex(w))
         out&=MASK
@@ -146,3 +158,20 @@ for typ in (0x1401,0x1403,0x1405):
             f=lib.pq_model_index_fields;f.argtypes=[C.POINTER(Runtime),C.c_uint32,C.c_uint32,C.c_uint32];f.restype=None;f(C.byref(rt),out,face,off)
             assert a.data==b.data;cases+=1
 print(f'{cases} original ARM/VFP parity cases passed')
+
+# Original command writer, excluding external address conversion and buffer
+# advance. Mode comes from the original table at 004d945c (or forced 6010).
+for mode in range(3):
+ for force in (0,1):
+  for typ in (0x1401,0x1403):
+   for count in (0,6,15714,0xffffffff):
+    for off in (0,0x100,0x7fffffff):
+     out=0x810000;face=0x820000;init={face:typ,face+4:mode,face+8:count}
+     a=Mem(initial=init);b=Mem(initial=init)
+     kind=0x6010 if force else a.rd(0x4d945c+4*mode)
+     execute(0x48a290,[],a,{0:off,1:0xf0227,2:0xf0228,3:out+8,4:out,5:face,7:kind,9:0},stop=0x48a3a8)
+     rd=READ(lambda _,p,n:b.rd(p,n));wr=WRITE(lambda _,p,n,v:b.wr(p,v));call=CALL(lambda *_:0);rt=Runtime(None,rd,wr,call)
+     f=lib.pq_model_draw_packet;f.argtypes=[C.POINTER(Runtime)]+[C.c_uint32]*4;f.restype=C.c_uint32
+     assert f(C.byref(rt),out,face,off,force)==1
+     assert a.data==b.data,(mode,force,typ,count,off,[(hex(k),hex(v),hex(b.data.get(k,0))) for k,v in a.data.items() if b.data.get(k)!=v]);cases+=1
+print(f'{cases} total original ARM/VFP parity cases, including 144 full draw-packet comparisons')

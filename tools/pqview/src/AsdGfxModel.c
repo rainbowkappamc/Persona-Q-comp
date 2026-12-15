@@ -79,3 +79,25 @@ void pq_model_index_fields(PqRuntime*r,uint32_t out,uint32_t face,uint32_t offse
     wr(r,out,offset);wr(r,out+8,bytes);
     if(type==0x1403u){wr(r,out,offset|0x80000000u);wr(r,out+8,bytes>>1);}
 }
+
+/* Original 0048a238..0048a24c reads a mode byte and maps 0,1,2 to
+ * 4,5,6 (table 004d945c). The forced path uses 0x6010. The caller
+ * resolves the physical-buffer offset, as at 0048a284. The following
+ * 28 words reproduce 0048a290..0048a3a4, before command-list advance.
+ * Unknown mode values are rejected by this checked adapter. */
+uint32_t pq_model_draw_packet(PqRuntime*r,uint32_t out,uint32_t face,uint32_t offset,uint32_t force){
+    uint32_t mode=r->read(r->ctx,face+4,1),kind,primitive,gate;
+    if(!force&&mode>2)return 0;
+    kind=force?0x6010u:mode+4u;
+    gate=kind==4?0x100u:0;
+    primitive=kind==5?0x100u:kind==6?0x200u:0x300u;
+    pq_model_index_fields(r,out,face,offset);
+    wr(r,out+4,0x000f0227u);wr(r,out+12,0x000f0228u);
+    wr(r,out+16,gate);wr(r,out+20,0x00020229u);wr(r,out+24,gate);wr(r,out+28,0x00020253u);
+    wr(r,out+32,primitive);wr(r,out+36,0x0002025eu);wr(r,out+40,1);wr(r,out+44,0x000f025fu);
+    wr(r,out+48,0);wr(r,out+52,0x00010245u);wr(r,out+56,1);wr(r,out+60,0x000f022fu);
+    wr(r,out+64,1);wr(r,out+68,0x00010245u);wr(r,out+72,1);wr(r,out+76,0x000f0231u);
+    wr(r,out+80,0);wr(r,out+84,0x0008025eu);wr(r,out+88,0);wr(r,out+92,0x0008025eu);
+    wr(r,out+96,1);wr(r,out+100,0x000f0111u);wr(r,out+104,1);wr(r,out+108,0x000f0110u);
+    return 1;
+}

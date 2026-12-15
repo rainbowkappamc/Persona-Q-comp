@@ -23,4 +23,7 @@ void pq_model_face_span(PqRuntime *,uint32_t,uint32_t);
 uint32_t pq_model_descriptor_count(PqRuntime *,uint32_t);
 uint32_t pq_model_descriptor(PqRuntime *,uint32_t,uint32_t);
 void pq_model_index_fields(PqRuntime *,uint32_t,uint32_t,uint32_t);
+/* 0048a228 draw packet data path, original address/count and register writes.
+ * Returns 0 for unsupported mode bytes unless force is set (checked wrapper). */
+uint32_t pq_model_draw_packet(PqRuntime *,uint32_t out,uint32_t face,uint32_t offset,uint32_t force);
 #endif

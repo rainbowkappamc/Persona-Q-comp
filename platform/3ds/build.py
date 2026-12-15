@@ -31,7 +31,7 @@ def main():
     parser.add_argument('--host-tools', action='store_true',
                         help='Use Clang/LLD on PATH instead (for non-Windows testing).')
     parser.add_argument('--rom', type=Path, help='Original decrypted US Persona Q CCI or CIA')
-    parser.add_argument('--exclude-extracted', action='store_true', help='Custom assets only; --rom is optional and provides just DSP firmware.')
+    parser.add_argument('--exclude-extracted', action='store_true', help='Custom assets only; use assets/sound/dsp_component.bin or optional --rom for DSP firmware.')
     parser.add_argument('--model-filter',action='append',help='Limit extracted BAM/BCMDL paths using glob patterns; repeatable.')
     args = parser.parse_args()
     rom = args.rom.resolve() if args.rom else (None if args.exclude_extracted else find_rom())
