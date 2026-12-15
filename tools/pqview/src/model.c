@@ -6,7 +6,7 @@
 #ifdef PQ_NATIVE
 #include "pq_native_model_memory.h"
 #elif defined(_WIN32)
-extern void *malloc(size_t),*calloc(size_t,size_t),*memcpy(void*,const void*,size_t),*memset(void*,int,size_t);extern void free(void*);extern double sin(double),cos(double),sqrt(double);
+extern void *malloc(size_t),*calloc(size_t,size_t),*memcpy(void*,const void*,size_t),*memset(void*,int,size_t);extern void free(void*);extern double sin(double),cos(double);
 #else
 #include <stdlib.h>
 #include <string.h>
@@ -59,7 +59,13 @@ int view_model_render_camera(const ViewModel*m,uint32_t*pix,uint32_t w,uint32_t 
  cx=(lo[0]+hi[0])*0.5f;cy=(lo[1]+hi[1])*0.5f;cz=(lo[2]+hi[2])*0.5f;
  for(uint32_t i=0;i<m->nv;i++){ModelVertex v=m->vertices[i];float x=v.x-cx,y=v.y-cy,z=v.z-cz,d=x*x+y*y+z*z;if(d>radius2)radius2=d;}
  if(radius2<=0)return 0;
+ /* Clang's x64 Windows target can execute this directly using SSE2.
+  * Avoid a CRT sqrt import in the freestanding viewer. */
+#if defined(_WIN32) && !defined(PQ_NATIVE)
+ scale=(float)(w<h?w:h)*0.44f/(float)__builtin_sqrt((double)radius2);
+#else
  scale=(float)(w<h?w:h)*0.44f/(float)sqrt(radius2);
+#endif
  #ifdef PQ_NATIVE
  uint32_t mark=pq_model_memory_mark();
 #endif

@@ -10,7 +10,7 @@ for %%L in (msvcrt kernel32 shell32 user32 gdi32 comdlg32 winmm ole32) do (
   if errorlevel 1 goto failed
 )
 for %%S in (pqview core convert encoder PqAdx PqTextureDecode AsdGxTexture AsdTexTMX model AsdGfxModel) do (
-  "%TOOLBIN%clang.exe" --target=x86_64-pc-windows-msvc -std=c99 -ffreestanding -fno-stack-protector -mno-stack-arg-probe -O2 -Wall -Wextra -Werror -Iinclude -c src/%%S.c -o build/%%S.obj
+  "%TOOLBIN%clang.exe" --target=x86_64-pc-windows-msvc -std=c99 -ffreestanding -fno-stack-protector -mno-stack-arg-probe -fno-math-errno -O2 -Wall -Wextra -Werror -Iinclude -c src/%%S.c -o build/%%S.obj
   if errorlevel 1 goto failed
 )
 "%TOOLBIN%lld-link.exe" /entry:mainCRTStartup /subsystem:console /machine:x64 /nodefaultlib /out:pqview.exe build/pqview.obj build/core.obj build/convert.obj build/encoder.obj build/PqAdx.obj build/PqTextureDecode.obj build/AsdGxTexture.obj build/AsdTexTMX.obj build/model.obj build/AsdGfxModel.obj build/msvcrt.lib build/kernel32.lib build/shell32.lib build/user32.lib build/gdi32.lib build/comdlg32.lib build/winmm.lib build/ole32.lib
