@@ -12,7 +12,7 @@ from prepare_assets import prepare, find_rom
 ROOT = Path(__file__).resolve().parent
 BIN = ROOT / 'llvm' / 'bin'
 EXPORTS = ROOT.parents[1] / 'exports' / '3ds'
-SOURCES = ('src/entry.S', 'src/main.c', 'src/runtime/startup.c', 'src/runtime/dispatch.c', 'src/runtime/assets.c', 'src/runtime/cpk.c', 'src/runtime/display.c',
+SOURCES = ('src/entry.S', 'src/main.c', 'src/runtime/startup.c', 'src/runtime/dispatch.c', 'src/runtime/assets.c', 'src/runtime/cpk.c', 'src/runtime/display.c', 'src/runtime/debug.c', 'src/game/sound/adx2/3ds/PqAdx.c', 'src/game/sound/adx2/3ds/PqDsp.c',
            'src/asdsdk/Sys/Graphics/texture/AsdGxTexture.c',
            'src/asdsdk/Sys/Graphics/texture/AsdTexTMX.c',
            'src/asdsdk/Sys/Graphics/texture/AsdTexTGA.c',

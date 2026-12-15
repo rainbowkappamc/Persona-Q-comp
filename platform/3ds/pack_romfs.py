@@ -31,11 +31,11 @@ def cpk(root):
         files.append((name,b,len(raw)))
     cols=[('DirName',10),('FileName',10),('FileSize',4),('ExtractSize',4),('FileOffset',6),('ID',4)]
     def toc(start):
-        rows=[]; off=start; payload=b''
+        rows=[]; off=start; chunks=[]
         for i,(name,data,decoded_size) in enumerate(files):
-            d,_,n=name.rpartition('/');rows.append((d,n,len(data),decoded_size,off-0x800,i)); payload+=pad(data,0x800);off+=al(len(data),0x800)
-        return packet(b'TOC ',utf('CpkTocInfo',cols,rows)),payload
-    table,_=toc(0x800); start=al(0x800+len(table),0x800); table,payload=toc(start)
+            d,_,n=name.rpartition('/');rows.append((d,n,len(data),decoded_size,off-0x800,i)); chunks.append(pad(data,0x800));off+=al(len(data),0x800)
+        return packet(b'TOC ',utf('CpkTocInfo',cols,rows)),b''.join(chunks)
+    table,discard=toc(0x800); del discard; start=al(0x800+len(table),0x800); table,payload=toc(start)
     hdr=packet(b'CPK ',utf('CpkHeader',[('ContentOffset',6),('ContentSize',6),('TocOffset',6),('TocSize',6),('Files',4),('Align',2),('Sorted',2),('Version',2),('Revision',2),('CpkMode',4),('Codec',4)],[(start,len(payload),0x800,len(table),len(files),0x800,1,7,2,1,0)]))
     assert len(hdr)<=0x7fa
     return hdr+bytes(0x7fa-len(hdr))+b'(c)CRI'+table+bytes(start-0x800-len(table))+payload

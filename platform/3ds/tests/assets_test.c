@@ -2,14 +2,14 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-typedef struct { unsigned char b[262144]; uint32_t size; } Memory;
+typedef struct { unsigned char b[4*1024*1024]; uint32_t size; } Memory;
 static uint32_t read_mem(void *ctx,uint32_t off,void *dst,uint32_t n) {
     Memory *m=ctx;
     if(off>m->size || n>m->size-off) return 1;
     memcpy(dst,m->b+off,n);return 0;
 }
 int main(int argc,char **argv) {
-    Memory m; PqAssets a; PqAssetEntry e; char path[1040],s[4]; FILE *f;
+    static Memory m; PqAssets a; PqAssetEntry e; char path[1040],s[4]; FILE *f;
     assert(argc==2); f=fopen(argv[1],"rb");assert(f);m.size=(uint32_t)fread(m.b,1,sizeof(m.b),f);assert(feof(f));fclose(f);
     assert(!pq_assets_open(&a,&m,read_mem,m.size)); assert(a.count>=1);
     assert(!pq_assets_find(&a,"boot.bin",&e));assert(e.size==4);

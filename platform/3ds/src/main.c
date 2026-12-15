@@ -4,6 +4,9 @@
 #include "pq_assets.h"
 #include "pq_texture.h"
 #include "pq_display.h"
+#include "pq_audio.h"
+#include "pq_dsp.h"
+#include "pq_debug.h"
 extern volatile uint32_t pq_service_list, pq_arglist, pq_runflags;
 volatile uint32_t pq_assets_result = 0xffffffffu;
 volatile uint32_t pq_assets_count = 0;
@@ -85,6 +88,16 @@ static uint32_t srv_start(uint32_t *srv) {
 static uint32_t gsp_handle, gsp_event, gsp_thread;
 static volatile uint8_t *gsp_shared;
 static uint8_t *top_fb, *bottom_fb;
+static uint8_t *debug_fb, *blank_fb;
+static volatile uint32_t *hid_shared;
+static uint32_t pending_screen[2];
+volatile uint32_t pq_debug_result=0xffffffffu, pq_debug_opened, pq_debug_music=1, pq_debug_graphics=1, pq_game_pressed;
+static PqDebug debug_menu;
+static PqDebugEntry catalogs[2][PQ_DEBUG_MAX_ENTRIES];
+static uint32_t music_select(uint32_t index);
+static uint32_t music_stop(void);
+static uint32_t graphic_select(uint32_t index);
+extern volatile uint32_t pq_audio_result;
 static uint32_t alloc_linear(uint32_t *out,uint32_t size) {
     register uint32_t a __asm__("r0")=0x10003u;
     register uint32_t b __asm__("r1")=0;
@@ -107,6 +120,23 @@ static uint32_t map_shared(uint32_t handle) {
     register uint32_t d __asm__("r3")=0x10000000u;
     __asm__ volatile("svc 0x1f" : "+r"(a), "+r"(b), "+r"(c), "+r"(d) : : "r12","lr","cc","memory");
     return a;
+}
+static uint32_t debug_start(uint32_t srv){
+    uint32_t hid=0,r,addr,i;volatile uint32_t *c=ipc();
+    r=get_service(srv,"hid:USER",&hid);if(r)return r;
+    c[0]=0x000a0000u;r=send(hid);if(r)return r;
+    if(!c[3])return 0x5051000au;
+    { register uint32_t a __asm__("r0")=c[3];
+      register uint32_t b __asm__("r1")=0x10002000u;
+      register uint32_t c1 __asm__("r2")=1;
+      register uint32_t d __asm__("r3")=0x10000000u;
+      __asm__ volatile("svc 0x1f" : "+r"(a),"+r"(b),"+r"(c1),"+r"(d) : : "r12","lr","cc","memory");
+      if(a)return a; }
+    r=alloc_linear(&addr,0x80000u);if(r)return r;
+    blank_fb=(uint8_t *)(uintptr_t)addr;debug_fb=blank_fb+0x47000u;
+    for(i=0;i<400u*240u*3u;i++)blank_fb[i]=0;
+    hid_shared=(volatile uint32_t *)0x10002000u;
+    return 0;
 }
 static void drain_relay(void) {
     volatile uint32_t *q=(volatile uint32_t *)(gsp_shared+gsp_thread*0x40u);
@@ -179,6 +209,51 @@ static uint32_t display_show(void) {
     }
     c[0]=0x000b0040u;c[1]=0;return send(gsp_handle);
 }
+/* Runtime-only screen changes: never swap the unaffected screen. */
+static void debug_present(uint32_t screen,uint8_t *fb){
+    uint32_t r=present_one(screen,fb,screen?320u:400u);
+    if(r){pq_debug_result=r;return;}
+    pending_screen[screen]=1;
+}
+static void debug_present_pending(void){
+    uint32_t screen,i,r;volatile uint32_t *c=ipc();
+    for(screen=0;screen<2;screen++)if(pending_screen[screen]){
+        volatile uint8_t *h=gsp_shared+0x200u+gsp_thread*0x80u+screen*0x40u;
+        if(!h[1]){pending_screen[screen]=0;continue;}
+        if(++pending_screen[screen]<6u)continue;
+        /* Same fallback as boot, but scoped to the changed screen. */
+        {volatile uint32_t *info=(volatile uint32_t *)(h+4u+(h[0]&1u)*28u);
+         c[0]=0x00050200u;c[1]=screen;
+         for(i=0;i<7;i++)c[2+i]=info[i];
+         r=send(gsp_handle);if(r)pq_debug_result=r;}
+        pending_screen[screen]=0;
+    }
+}
+static void debug_tick(void){
+    uint32_t game=0,changes;
+    if(!hid_shared)return;
+    changes=pq_debug_input(&debug_menu,pq_debug_read_pad(hid_shared,debug_menu.previous),&game);
+    pq_game_pressed=game;pq_debug_opened=debug_menu.opened;pq_debug_music=debug_menu.music;pq_debug_graphics=debug_menu.graphics;
+    if(changes&PQ_DEBUG_PICK_MUSIC){
+        uint32_t index=debug_menu.requested[0];
+        if(debug_menu.music){pq_audio_result=music_select(index);debug_menu.error=pq_audio_result!=0;}
+        else debug_menu.active[0]=index;
+    }
+    if(changes&PQ_DEBUG_MUSIC){
+        if(debug_menu.music){pq_audio_result=music_select(debug_menu.active[0]);debug_menu.error=pq_audio_result!=0;}
+        else {pq_audio_result=music_stop();debug_menu.error=pq_audio_result!=0;}
+    }
+    if(changes&PQ_DEBUG_PICK_GRAPHICS){
+        debug_menu.error=graphic_select(debug_menu.requested[1])!=0;
+        if(!debug_menu.error&&debug_menu.graphics)debug_present(0,top_fb);
+    }
+    if(changes&PQ_DEBUG_GRAPHICS)debug_present(0,debug_menu.graphics?top_fb:blank_fb);
+    if(changes&PQ_DEBUG_REDRAW){
+        if(debug_menu.opened){if(debug_menu.submenu)pq_debug_draw_catalog(debug_fb,&debug_menu,catalogs[debug_menu.submenu-1]);else pq_debug_draw(debug_fb,&debug_menu,pq_audio_result==0);debug_present(1,debug_fb);}
+        else debug_present(1,debug_menu.graphics?bottom_fb:blank_fb);
+    }
+    debug_present_pending();
+}
 static int runtime_smoke(void) {
     uint32_t words[4]={1,2,3,4}, base,size;
     pq_clear_bss(words+1,words+3);
@@ -200,8 +275,8 @@ static uint32_t sd_read(void *ctx, uint32_t offset, void *dst, uint32_t bytes) {
     return 0;
 }
 /* Read one unchanged texture member at a time; reuse the same buffers. */
-static uint8_t texture_input[65792];
-static uint8_t texture_rgba[512u*256u*4u];
+static uint8_t texture_input[2u*1024u*1024u];
+static uint8_t texture_rgba[1024u*1024u*4u];
 static uint32_t texture_smoke(const PqAssets *a) {
     static const char *const paths[]={"battle/panel/bustup/btl_face_001.ctpk","effect/be_0001.stex","font/f09_001.tmx"};
     static const uint32_t expected[]={0x2819b77cu,0xa175ddbeu,0x875590a7u};
@@ -236,9 +311,239 @@ static uint32_t display_assets(const PqAssets *a) {
     }
     return 0;
 }
+/* Narrow native DSP playback path, based on the original component loader
+ * 0x45FEB4 and pipe-2/frame handshake at 0x467224. No CSND calls. */
+volatile uint32_t pq_audio_result=0xffffffffu;
+volatile uint32_t pq_audio_samples=0, pq_audio_rate=0, pq_audio_loop_start=0;
+volatile uint32_t pq_dsp_stage=0, pq_dsp_frames=0, pq_dsp_position=0, pq_dsp_sequence=0;
+volatile uint32_t pq_dsp_timeouts=0;
+static PqAssets music_assets;
+static uint32_t asset_file;
+static uint8_t dsp_component[0xc288] __attribute__((aligned(16)));
+static uint32_t dsp_handle,dsp_irq,dsp_sem,dsp_ready;
+static volatile uint8_t *dsp_vars[16][2];
+static uint16_t dsp_frame;
+static uint32_t pcm_address,pcm_capacity,pcm_physical,dsp_playing;
+#define STREAM_FRAMES 262144u
+static PqAssetEntry stream_entry;
+static PqWave stream_wave;
+static PqAdx stream_adx;
+static PqAdxStream stream_state;
+static uint32_t streaming,stream_ids[2],stream_next_id,stream_current,stream_slot;
+static uint32_t stream_fill(uint32_t slot,uint32_t *frames){
+    volatile uint32_t *c=ipc();uint32_t addr=pcm_address+slot*STREAM_FRAMES*4u,r;
+    r=pq_adx_stream_chunk(&music_assets,&stream_entry,&stream_wave,&stream_adx,&stream_state,(int16_t *)(uintptr_t)addr,STREAM_FRAMES,frames);if(r)return r;
+    c[0]=0x00130082u;c[1]=addr;c[2]=*frames*4u;c[3]=0;c[4]=0xffff8001u;return send(dsp_handle);
+}
+static uint32_t dsp_wait(uint32_t ns){
+    register uint32_t a __asm__("r0")=dsp_irq;
+    register uint32_t b __asm__("r1")=0;
+    register uint32_t c __asm__("r2")=ns;
+    register uint32_t d __asm__("r3")=0;
+    __asm__ volatile("svc 0x24" : "+r"(a),"+r"(b),"+r"(c),"+r"(d) : : "r12","lr","cc","memory");
+    if(a)return a;
+    a=dsp_irq;
+    __asm__ volatile("svc 0x19" : "+r"(a) : : "r1","r2","r3","r12","lr","cc","memory");
+    return a;
+}
+static uint32_t dsp_signal(void){
+    register uint32_t a __asm__("r0")=dsp_sem;
+    uint32_t zero=0;
+    __asm__ volatile("mcr p15,0,%0,c7,c10,4" : : "r"(zero) : "memory");
+    __asm__ volatile("svc 0x18" : "+r"(a) : : "r1","r2","r3","r12","lr","cc","memory");
+    return a;
+}
+static uint32_t dsp_set(uint32_t header,uint32_t value){
+    volatile uint32_t *c=ipc();c[0]=header;c[1]=value;return send(dsp_handle);
+}
+static uint32_t dsp_read(void *dst,uint32_t n){
+    volatile uint32_t *c=ipc();uint32_t a=c[0x40],b=c[0x41],r;
+    /* Retail 0x460270: preserve TLS static-buffer slot across IPC. */
+    c[0x40]=(n<<14)|2u;c[0x41]=(uint32_t)(uintptr_t)dst;
+    c[0]=0x001000c0u;c[1]=2;c[2]=0;c[3]=n;r=send(dsp_handle);
+    c[0x40]=a;c[0x41]=b;
+    if(r)return r;return (c[2]&65535u)==n?0:PQ_AUDIO_INVALID;
+}
+static uint32_t dsp_publish(void){
+    uint32_t r;
+    *(volatile uint16_t *)dsp_vars[0][dsp_frame&1u]=dsp_frame;
+    r=dsp_signal();dsp_frame++;if(!dsp_frame)dsp_frame=2;
+    return r;
+}
+static uint32_t dsp_init(uint32_t srv){
+    volatile uint32_t *c=ipc();uint32_t r,i,j,addr,hello=0;uint16_t count=0,vars[16];
+    pq_dsp_stage=1;r=get_service(srv,"dsp::DSP",&dsp_handle);if(r)return r;
+    c[0]=0x00120000u;(void)send(dsp_handle);
+    pq_dsp_stage=2;
+    c[0]=0x001100c2u;c[1]=sizeof(dsp_component);c[2]=0xff;c[3]=0xff;
+    c[4]=(sizeof(dsp_component)<<4)|0xau;c[5]=(uint32_t)(uintptr_t)dsp_component;
+    r=send(dsp_handle);if(r)return r;if(!(c[2]&255u))return PQ_AUDIO_INVALID;
+    pq_dsp_stage=3;r=create_event(&dsp_irq);if(r)return r;
+    c[0]=0x00150082u;c[1]=2;c[2]=2;c[3]=0;c[4]=dsp_irq;r=send(dsp_handle);if(r)return r;
+    c[0]=0x00160000u;r=send(dsp_handle);if(r)return r;dsp_sem=c[3];if(!dsp_sem)return PQ_AUDIO_INVALID;
+    r=dsp_set(0x00170040u,0x2000);if(r)return r;
+    pq_dsp_stage=4;
+    c[0]=0x000d0082u;c[1]=2;c[2]=4;c[3]=(4u<<14)|0x402u;c[4]=(uint32_t)(uintptr_t)&hello;r=send(dsp_handle);if(r)return r;
+    r=dsp_set(0x00070040u,0x4000);if(r)return r;
+    r=dsp_wait(2000000000u);if(r)return r;
+    pq_dsp_stage=5;r=dsp_read(&count,2);if(r)return r;
+    if(count<7||count>16)return PQ_AUDIO_INVALID;
+    r=dsp_read(vars,2u*count);if(r)return r;
+    /* Retail 0x4673B0: map each variable and its bank-1 counterpart. */
+    for(i=0;i<count;i++)for(j=0;j<2;j++){
+        c[0]=0x000c0040u;c[1]=vars[i]|(j<<16);r=send(dsp_handle);if(r)return r;addr=c[2];
+        if(addr<0x1ff00000u||addr>=0x1ff80000u||(addr&1u))return PQ_AUDIO_INVALID;
+        dsp_vars[i][j]=(volatile uint8_t *)(uintptr_t)addr;
+    }
+    r=dsp_set(0x00070040u,0x4000);if(r)return r;
+    dsp_frame=4;r=dsp_publish();if(r)return r;
+    pq_dsp_stage=6;return 0;
+}
+static uint32_t dsp_sync(void){
+    uint32_t r=dsp_wait(20000000u);uint16_t counter;volatile uint8_t *status;
+    if(r){pq_dsp_timeouts++;return r;}
+    counter=*(volatile uint16_t *)dsp_vars[0][(~dsp_frame)&1u];
+    if(counter){dsp_frame=(uint16_t)(counter+1u);if(!dsp_frame)dsp_frame=2;}
+    status=dsp_vars[2][dsp_frame&1u];
+    pq_dsp_position=pq_dsp_rotate(*(volatile uint32_t *)(status+4));
+    pq_dsp_sequence=*(volatile uint16_t *)(status+8);
+    return 0;
+}
+static void music_pump(void){
+    if(dsp_sync())return;
+    if(streaming&&pq_dsp_sequence==stream_ids[stream_current^1u]){
+        uint32_t retired=stream_current,frames,r;volatile uint8_t *source=dsp_vars[1][dsp_frame&1u];
+        stream_current^=1u;
+        r=stream_fill(retired,&frames);
+        if(r){pq_audio_result=r;streaming=0;*(volatile uint16_t *)(source+160)=0;*(volatile uint32_t *)source=0x30010000u;dsp_playing=0;}
+        else {stream_next_id=(stream_next_id%65535u)+1u;stream_ids[retired]=stream_next_id;
+            *(volatile uint16_t *)(source+74)=0;*(volatile uint32_t *)source=0;
+            pq_dsp_queue(source,stream_slot,pcm_physical+retired*STREAM_FRAMES*4u,frames,stream_next_id);stream_slot=(stream_slot+1u)&3u;}
+    }
+    if(dsp_publish()){dsp_ready=0;return;}
+    pq_dsp_frames++;
+}
+/* Disable and clear queued buffers before reusing PCM. */
+static uint32_t music_stop(void){
+    uint32_t r;volatile uint8_t *source;
+    if(!dsp_ready||!dsp_playing)return 0;
+    r=dsp_sync();if(r)return r;
+    source=dsp_vars[1][dsp_frame&1u];
+    *(volatile uint16_t *)(source+160)=0;
+    *(volatile uint16_t *)(source+162)=1;
+    *(volatile uint32_t *)source=0x30010000u;
+    r=dsp_publish();if(r)return r;
+    r=dsp_sync();if(r)return r;
+    pq_dsp_enable(dsp_vars[1][dsp_frame&1u],0);
+    r=dsp_publish();if(r)return r;
+    r=dsp_sync();if(r)return r;
+    dsp_playing=0;streaming=0;
+    return dsp_publish();
+}
+static uint32_t music_select(uint32_t index){
+    const PqAssets *assets=&music_assets;PqAssetEntry entry;PqWave wave;PqAdx adx;
+    uint32_t r,bytes,end,i,frames0=0,frames1=0;volatile uint32_t *c=ipc();volatile uint8_t *source;
+    int16_t *pcm;
+    if(index>=debug_menu.count[0]||!dsp_ready)return PQ_AUDIO_INVALID;
+    r=pq_assets_find(assets,catalogs[0][index].path,&entry);if(r)return r;
+    if(catalogs[0][index].index==PQ_DEBUG_NONE){wave.offset=0;wave.size=entry.size;}
+    else {r=pq_awb_find(assets,&entry,catalogs[0][index].index,&wave);if(r)return r;}
+    r=pq_adx_open(assets,&entry,&wave,&adx);if(r)return r;
+    r=music_stop();if(r)return r;
+    streaming=0;
+    if(adx.samples>pcm_capacity/4u){
+        if(pcm_capacity<2u*STREAM_FRAMES*4u)return PQ_AUDIO_CAPACITY;
+        stream_entry=entry;stream_wave=wave;stream_adx=adx;pq_adx_stream_init(&stream_state,&stream_adx);
+        r=stream_fill(0,&frames0);if(r)return r;r=stream_fill(1,&frames1);if(r)return r;
+    }else{
+    bytes=adx.samples*4u;pcm=(int16_t *)(uintptr_t)pcm_address;
+    r=pq_adx_decode_stereo(assets,&entry,&wave,&adx,pcm,bytes/2u);if(r)return r;
+    if(adx.channels==1)for(i=adx.samples;i>0;i--){int16_t v=pcm[i-1];pcm[2*i-2]=v;pcm[2*i-1]=v;}
+    c[0]=0x00130082u;c[1]=pcm_address;c[2]=bytes;c[3]=0;c[4]=0xffff8001u;r=send(dsp_handle);if(r)return r;
+    }
+    r=dsp_sync();if(r)return r;
+    pq_dsp_stage=7;
+    pq_dsp_master(dsp_vars[4][dsp_frame&1u]);
+    source=dsp_vars[1][dsp_frame&1u];
+    for(i=1;i<24;i++){
+        volatile uint8_t *p=source+i*PQ_DSP_SOURCE_SIZE;
+        *(volatile uint16_t *)(p+160)=0;*(volatile uint16_t *)(p+162)=1;
+        *(volatile uint32_t *)p=0x30010000u;
+    }
+    end=adx.loop_end?adx.loop_end:adx.samples;
+    if(frames0){
+        pq_dsp_source(source,pcm_physical,frames0,0,0);
+        pq_dsp_queue(source,0,pcm_physical+STREAM_FRAMES*4u,frames1,2);
+        stream_ids[0]=1;stream_ids[1]=2;stream_next_id=2;stream_current=0;stream_slot=1;streaming=1;
+    }else pq_dsp_source(source,pcm_physical,end,adx.loop_start,1);
+    r=dsp_publish();if(r)return r;
+    debug_menu.active[0]=index;dsp_playing=1;
+    pq_audio_samples=adx.samples;pq_audio_rate=adx.rate;pq_audio_loop_start=adx.loop_start;
+    pq_dsp_stage=8;return 0;
+}
+static uint32_t catalog_load(const PqAssets *assets,uint32_t kind,const char *path){
+    PqAssetEntry e;uint32_t r,i,j,n;
+    r=pq_assets_find(assets,path,&e);if(r)return r;
+    if(e.size%sizeof(PqDebugEntry)||e.size>sizeof(catalogs[kind]))return PQ_AUDIO_INVALID;
+    r=pq_assets_read(assets,&e,0,catalogs[kind],e.size);if(r)return r;
+    n=e.size/sizeof(PqDebugEntry);
+    for(i=0;i<n;i++){
+        PqDebugEntry *v=&catalogs[kind][i];
+        v->label[sizeof(v->label)-1]=0;v->path[sizeof(v->path)-1]=0;
+        if(!kind&&v->index==1u){const char *t="BGM_001";for(j=0;t[j]&&t[j]==v->label[j];j++){}if(!t[j]&&!v->label[j])debug_menu.active[0]=i;}
+        if(kind&&v->index==0u){const char *t="title/fiction.ctpk";for(j=0;t[j]&&t[j]==v->path[j];j++){}if(!t[j]&&!v->path[j])debug_menu.active[1]=i;}
+    }
+    debug_menu.count[kind]=n;
+    if(debug_menu.active[kind]==PQ_DEBUG_NONE&&n)debug_menu.active[kind]=0;
+    if(n)debug_menu.cursor[kind]=debug_menu.active[kind];
+    return 0;
+}
+static uint32_t graphic_select(uint32_t index){
+    PqAssetEntry e;PqTextureInfo info;uint32_t r,i,draw_w,draw_h;
+    const PqDebugEntry *v;const char *fiction="title/fiction.ctpk";
+    if(index>=debug_menu.count[1])return PQ_TEX_INVALID;
+    v=&catalogs[1][index];r=pq_assets_find(&music_assets,v->path,&e);if(r)return r;
+    if(e.size>sizeof(texture_input))return PQ_TEX_CAPACITY;
+    r=pq_assets_read(&music_assets,&e,0,texture_input,e.size);if(r)return r;
+    r=(uint32_t)pq_texture_info(texture_input,e.size,v->index,&info);if(r)return r;
+    r=(uint32_t)pq_texture_decode(texture_input,e.size,v->index,texture_rgba,sizeof(texture_rgba));if(r)return r;
+    for(i=0;fiction[i]&&fiction[i]==v->path[i];i++){}
+    if(!fiction[i]&&!v->path[i]&&v->index==0&&info.width==512&&info.height==256)
+        pq_display_native_region(top_fb,400u,texture_rgba,info.width,info.height,0u,8u,0u);
+    else {
+        draw_w=info.width;draw_h=info.height;
+        while(draw_w>400u||draw_h>240u){draw_w=(draw_w+1u)/2u;draw_h=(draw_h+1u)/2u;}
+        pq_display_compose(top_fb,400u,texture_rgba,info.width,info.height,draw_w,draw_h,0u);
+    }
+    debug_menu.active[1]=index;return 0;
+}
+static uint32_t music_start(uint32_t srv,const PqAssets *assets){
+    PqAssetEntry entry;uint32_t r;
+    r=pq_assets_find(assets,"sound/dsp_component.bin",&entry);if(r)return r;
+    if(entry.size!=sizeof(dsp_component))return PQ_AUDIO_INVALID;
+    r=pq_assets_read(assets,&entry,0,dsp_component,sizeof(dsp_component));if(r)return r;
+    r=pq_assets_find(assets,"debug/pcm_capacity.bin",&entry);if(r)return r;
+    if(entry.size!=4u)return PQ_AUDIO_INVALID;
+    r=pq_assets_read(assets,&entry,0,&pcm_capacity,4u);if(r)return r;
+    if(!pcm_capacity||pcm_capacity>32u*1024u*1024u)return PQ_AUDIO_CAPACITY;
+    r=alloc_linear(&pcm_address,(pcm_capacity+4095u)&~4095u);if(r)return r;
+    if(pcm_address>=0x14000000u&&pcm_address<0x1c000000u)pcm_physical=pcm_address+0x0c000000u;
+    else if(pcm_address>=0x30000000u&&pcm_address<0x40000000u)pcm_physical=pcm_address-0x10000000u;
+    else return PQ_AUDIO_INVALID;
+    r=dsp_init(srv);if(r)return r;
+    dsp_ready=1;
+    return music_select(debug_menu.active[0]);
+}
+static void assets_close(void) {
+    volatile uint32_t *c=ipc();if(!asset_file)return;
+    c[0]=0x08080000u;(void)send(asset_file);
+    { register uint32_t h __asm__("r0")=asset_file;
+      __asm__ volatile("svc 0x23" : "+r"(h) : : "r1","r2","r3","r12","lr","cc","memory"); }
+    asset_file=0;
+}
 static uint32_t assets_smoke(uint32_t srv) {
     char path[1040]; char marker[4]; static const char empty[]=""; static const uint32_t self_path[3]={0,0,0};
-    uint32_t fs=0,file=0,r,n=0,size,base,length; uint32_t internal=!pq_service_list && !pq_arglist && !pq_runflags; volatile uint32_t *c=ipc();
+    uint32_t fs=0,r,n=0,size,base,length; uint32_t internal=!pq_service_list && !pq_arglist && !pq_runflags; volatile uint32_t *c=ipc();
     PqAssets a; PqAssetEntry e;
     const uint32_t *args=(const uint32_t *)(uintptr_t)pq_arglist;
     const char *argv0=args && args[0] ? (const char *)(args+1) : (const char *)0;
@@ -252,24 +557,23 @@ static uint32_t assets_smoke(uint32_t srv) {
     c[5]=internal?2u:3u; c[6]=n; c[7]=1; c[8]=0;
     c[9]=(1u<<14)|0x802u; c[10]=(uint32_t)(uintptr_t)empty;
     c[11]=(n<<14)|2u; c[12]=(uint32_t)(uintptr_t)(internal?(const void *)self_path:(const void *)path);
-    r=send(fs); if(r) return r; file=c[3];
-    c[0]=0x08040000u; r=send(file); size=c[2];
+    r=send(fs); if(r) return r; asset_file=c[3];
+    c[0]=0x08040000u; r=send(asset_file); size=c[2];
     if(!r && c[3]) r=0x50510005u;
-    if(!r && internal) { r=pq_romfs_cpk(&file,sd_read,size,&base,&length); if(!r) r=pq_cpk_open(&a,&file,sd_read,length,base); }
-    else if(!r) r=pq_assets_open(&a,&file,sd_read,size);
+    if(!r && internal) { r=pq_romfs_cpk(&asset_file,sd_read,size,&base,&length); if(!r) r=pq_cpk_open(&a,&asset_file,sd_read,length,base); }
+    else if(!r) r=pq_assets_open(&a,&asset_file,sd_read,size);
     if(!r) { pq_assets_count=a.count; r=pq_assets_find(&a,"boot.bin",&e); }
     if(!r && e.size!=sizeof(marker)) r=0x50510006u;
     if(!r) r=pq_assets_read(&a,&e,0,marker,sizeof(marker));
     if(!r && (marker[0]!='P'||marker[1]!='Q'||marker[2]!='O'||marker[3]!='K')) r=0x50510007u;
     if(!r) { pq_texture_result=texture_smoke(&a); if(top_fb && bottom_fb) { r=display_assets(&a); } }
-    c[0]=0x08080000u; (void)send(file);
-    { register uint32_t h __asm__("r0")=file;
-      __asm__ volatile("svc 0x23" : "+r"(h) : : "r1","r2","r3","r12","lr","cc","memory"); }
+    if(!r){music_assets=a;r=catalog_load(&a,0,"debug/music.lst");if(!r)r=catalog_load(&a,1,"debug/graphics.lst");}
     return r;
 }
 void pq_main(void) {
     uint32_t srv=0;
     pq_smoke_result=runtime_smoke()?0x50515331u:0xBAD00001u;
+    pq_debug_init(&debug_menu);
     (void)srv_start(&srv);
     pq_graphics_result=display_start(srv);
     pq_assets_result=assets_smoke(srv);
@@ -280,5 +584,12 @@ void pq_main(void) {
         }
         pq_graphics_result=display_show();
     }
-    for (;;) { sleep_thread(); if(gsp_shared) drain_relay(); }
+    if(!pq_graphics_result)pq_debug_result=debug_start(srv);
+    if(!pq_assets_result) pq_audio_result=music_start(srv,&music_assets);
+    if(pq_assets_result)assets_close();
+    for (;;) {
+        debug_tick();
+        if(dsp_ready) music_pump(); else sleep_ns(16666667u);
+        if(gsp_shared) drain_relay();
+    }
 }

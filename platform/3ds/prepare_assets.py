@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 REPO=ROOT.parents[1]
 sys.path.insert(0,str(REPO/'tools'))
-from inspect_cci import read, u32, u64, align, packet
+from inspect_cci import read, u32, u64, align, packet, utf, blz
 from extract_asset import crilayla
 TITLE=0x0004000000123400
 # These are the two displayed textures and the three existing decoder smoke samples.
@@ -16,6 +16,9 @@ PATHS=('title/fiction.ctpk','battle/panel/bokosuka/cutin_001.ctpk',
 
 def find_rom():
     files=sorted(p for p in (REPO/'baserom').iterdir() if p.is_file() and p.suffix.lower() in ('.cci','.3ds','.cia'))
+    if not files and (REPO/'baserom'/'parts').exists():
+        from restore_baserom import restore
+        return restore(REPO)
     if len(files)!=1: raise ValueError('Put exactly one decrypted US Persona Q .cci/.3ds/.cia in baserom/, or specify --rom PATH.')
     return files[0]
 
@@ -48,7 +51,7 @@ def ncch(f,size):
     if not n[0x18f]&4: raise ValueError('Encrypted NCCH: supply a decrypted dump')
     unit=512<<n[0x18e];rbase=base+u32(n,0x1b0)*unit;rlen=u32(n,0x1b4)*unit
     if not rlen or rbase+rlen>limit: raise ValueError('Invalid RomFS bounds')
-    return rbase,rlen
+    return rbase,rlen,base,n,unit
 
 def get_cpk(f,rbase,rlen):
     rh=read(f,rbase,0x60)
@@ -70,26 +73,155 @@ def get_cpk(f,rbase,rlen):
         fi=nxt
     raise ValueError('Missing original RomFS/data.cpk')
 
+BGM_ACB='sound/bgm/sys_stream.acb'
+BGM_AWB='sound/bgm/sys_stream_streamfiles.awb'
+
+def prepare_dsp(f,base,header,unit,assets):
+    ex=read(f,base+512,0x400)
+    ebase=base+u32(header,0x1a0)*unit
+    eh=read(f,ebase,512)
+    for i in range(10):
+        name,off,size=s.unpack_from('<8sII',eh,i*16)
+        if name.rstrip(b'\0')!=b'.code': continue
+        raw=read(f,ebase+512+off,size)
+        if hashlib.sha256(raw).digest()!=eh[0x1e0-i*32:0x200-i*32]: raise ValueError('Original ExeFS code hash mismatch')
+        code=blz(raw) if ex[0xd]&1 else raw
+        if hashlib.sha256(code).hexdigest()!='2c35a688f9f5df986105b5ca0a24756642fc0b72c05f778b907cfd01fb483140': raise ValueError('Unsupported Persona Q executable revision')
+        # Retail 0x45FEB4 loads 0x58C214, size 0xC288, masks 0xFF/0xFF.
+        component=code[0x48c214:0x48c214+0xc288]
+        if component[0x100:0x104]!=b'DSP1' or u32(component,0x104)!=len(component) or hashlib.sha256(component).hexdigest()!='944b40b54693f4b1d952be8487e9e91f667fc489f815790f3d3e89265fe089c4': raise ValueError('Original DSP component mismatch')
+        path=assets/'sound/dsp_component.bin';path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(component)
+        print('Original DSP component:',len(component),'bytes (verified)')
+        return
+    raise ValueError('Missing original ExeFS .code')
+
+def adx_supported(h, size):
+    if len(h)<56 or h[:2]!=b'\x80\0': return False
+    if (h[4],h[5],h[6],h[18],h[19])!=(3,18,4,4,0) or h[7] not in (1,2): return False
+    rate,samples,cutoff=s.unpack_from('>IIH',h,8)
+    offset=s.unpack_from('>H',h,2)[0]+4
+    return rate==32728 and cutoff==500 and 0<samples<=0x10000000 and 38<=offset<=size and ((samples+31)//32)*18*h[7]<=size-offset
+
+def prepare_music(f,base,n,index,assets):
+    def member(path):
+        row=index[path]; off=base+row['_origin']+row['FileOffset']; size=row['FileSize']
+        if size!=row['ExtractSize'] or off+size>base+n: raise ValueError('Unexpected sound member storage')
+        return off,size
+    off,size=member(BGM_ACB); acb=read(f,off,size); root=utf(acb)[0]
+    def table(key):
+        v=root[key]; raw=acb[v['offset']:v['offset']+v['size']]; return raw,utf(raw)
+    _,names=table('CueNameTable');_,cues=table('CueTable'); sr,synths=table('SynthTable');_,waves=table('WaveformTable')
+    labels={}
+    for name in names:
+        cue=cues[name['CueIndex']];kind,idx=cue['ReferenceType'],cue['ReferenceIndex'];seen=set()
+        while kind==2 and idx not in seen and idx<len(synths):
+            seen.add(idx); v=synths[idx]['ReferenceItems']
+            if v['size']!=4: break
+            kind,idx=s.unpack_from('>HH',sr,v['offset'])
+        if kind==1 and idx<len(waves): labels.setdefault(waves[idx]['Id'],name['CueName'])
+    if labels.get(1)!='BGM_001': raise ValueError('Unexpected BGM_001 cue mapping')
+    off,size=member(BGM_AWB);h=read(f,off,16);version,os,isz,_,count,al,key=s.unpack_from('<4BIHH',h,4)
+    if h[:4]!=b'AFS2' or (version,os,isz,al,key)!=(1,4,2,32,0):raise ValueError('Unexpected AWB format')
+    ids=s.unpack('<'+'H'*count,read(f,off+16,2*count)); offsets=s.unpack('<'+'I'*(count+1),read(f,off+16+2*count,4*(count+1)))
+    chosen=[];max_pcm=0
+    for i,wid in enumerate(ids):
+        start=align(offsets[i],al);end=offsets[i+1]
+        if not start<end<=size: raise ValueError('AWB bounds')
+        if end-start>=56:
+            head=read(f,off+start,56)
+            if adx_supported(head,end-start):
+                chosen.append((wid,start,end));max_pcm=max(max_pcm,min(4*s.unpack_from('>I',head,12)[0],32*1024*1024) if s.unpack_from('>I',head,12)[0]<=0x800000 else 2*1024*1024)
+    if not any(wid==1 for wid,_,_ in chosen):raise ValueError('Missing BGM_001 ADX')
+    # Same AFS2 format, waveform IDs and exact original ADX bytes; omit non-ADX payloads.
+    dst=assets/BGM_AWB;dst.parent.mkdir(parents=True,exist_ok=True)
+    end_header=16+2*len(chosen)+4*(len(chosen)+1);cursor=end_header;positions=[]
+    for wid,start,end in chosen:
+        positions.append(cursor);cursor=align(cursor,al)+end-start
+    positions.append(cursor)
+    with dst.open('wb') as out:
+        out.write(b'AFS2'+s.pack('<4BIHH',1,4,2,0,len(chosen),al,0))
+        out.write(s.pack('<'+'H'*len(chosen),*(w[0] for w in chosen)))
+        out.write(s.pack('<'+'I'*len(positions),*positions))
+        for wid,start,end in chosen:
+            out.write(bytes(align(out.tell(),al)-out.tell()));out.write(read(f,off+start,end-start))
+        assert out.tell()==cursor
+    (assets/BGM_ACB).write_bytes(acb)
+    print('ADX test:',len(chosen),'original waveforms,',cursor,'bytes',flush=True)
+    return [(labels.get(wid,'Wave %03d'%wid),BGM_AWB,wid) for wid,_,_ in chosen],max_pcm
+
+def texture_entries(path,raw):
+    if len(raw)>2*1024*1024 or len(raw)<32 or raw[:4]!=b'CTPK' or s.unpack_from('<H',raw,4)[0]!=1:return []
+    count,base,area=s.unpack_from('<HII',raw,6)
+    if not count or 32+32*count>len(raw) or base+area>len(raw):return []
+    out=[]
+    for i in range(count):
+        length,offset,fmt,w,h=s.unpack_from('<IIIHH',raw,36+32*i)
+        if fmt not in (12,13) or not w or not h or w>1024 or h>1024 or w*h>1024*1024 or offset+length>area or ((w+7)//8)*((h+7)//8)*(64 if fmt==13 else 32)>length:continue
+        label=path.rsplit('/',1)[-1]+(' #%d'%i if count>1 else '')
+        out.append((label,path,i))
+    return out
+
+def write_catalog(path,entries):
+    # Debug list metadata only; original image/audio encodings remain untouched.
+    if len(entries)>4096:raise ValueError('Debug catalogue exceeds 4096 entries')
+    path.parent.mkdir(parents=True,exist_ok=True)
+    with path.open('wb') as out:
+        for label,name,index in entries:
+            label=label.encode('ascii','replace')[:63];name=name.encode('utf-8')
+            if len(name)>=120:raise ValueError('Asset path too long')
+            out.write(s.pack('<64s120sI',label,name,index))
+
 def prepare(image,assets,stored):
     with image.open('rb') as f:
-        base,n=get_cpk(f,*ncch(f,image.stat().st_size))
+        rbase,rlen,code_base,header,unit=ncch(f,image.stat().st_size)
+        base,n=get_cpk(f,rbase,rlen)
+        prepare_dsp(f,code_base,header,unit,assets)
         header=packet(f,base,0,b'CPK ')[0];toc=header['TocOffset'];origin=min(toc,header['ContentOffset'])
         rows=packet(f,base,toc,b'TOC ');index={}
         for row in rows:
             path='/'.join(x for x in (row.get('DirName'),row.get('FileName')) if x and x!='<NULL>')
-            if path in PATHS:
+            if path in PATHS+(BGM_ACB,BGM_AWB) or path.lower().endswith(('.ctpk','.adx')):
+                row['_origin']=origin
                 if path in index: raise ValueError('Duplicate asset '+path)
                 index[path]=row
-        for path in PATHS:
+        graphics=[];loose=[];loose_pcm=0
+        for path in sorted(set(PATHS)|{x for x in index if x.lower().endswith(('.ctpk','.adx'))}):
             if path not in index: raise ValueError('Missing '+path)
             row=index[path];offset=origin+row['FileOffset'];length=row['FileSize']
             if offset+length>n: raise ValueError('CPK member exceeds archive')
             compressed=read(f,base+offset,length);raw=crilayla(compressed)
             if len(raw)!=row['ExtractSize']: raise ValueError('Decoded size mismatch: '+path)
+            if path.lower().endswith('.ctpk'):
+                entries=texture_entries(path,raw)
+                if not entries and path not in PATHS:continue
+                graphics.extend(entries)
+            elif path.lower().endswith('.adx'):
+                if not adx_supported(raw[:56],len(raw)):continue
+                loose.append((Path(path).name,path,0xffffffff));loose_pcm=max(loose_pcm,4*s.unpack_from('>I',raw,12)[0] if s.unpack_from('>I',raw,12)[0]<=0x800000 else 2*1024*1024)
             dst=assets/path;dst.parent.mkdir(parents=True,exist_ok=True);dst.write_bytes(raw)
-            if compressed.startswith(b'CRILAYLA'):
+            if compressed.startswith(b'CRILAYLA') and not path.lower().endswith('.adx'):
                 dst=stored/path;dst.parent.mkdir(parents=True,exist_ok=True);dst.write_bytes(compressed)
-            print(path, length, '->',len(raw), 'SHA256',hashlib.sha256(raw).hexdigest())
+            if path in PATHS:print(path, length, '->',len(raw), 'SHA256',hashlib.sha256(raw).hexdigest())
+        music,max_pcm=prepare_music(f,base,n,index,assets);music+=loose;max_pcm=max(max_pcm,loose_pcm)
+    # Optional project-local additions, discovered at each build; no source edits.
+    additions=REPO/'assets'
+    if additions.is_dir():
+        for src in sorted(additions.rglob('*')):
+            if not src.is_file() or src.suffix.lower() not in ('.adx','.ctpk'):continue
+            name='custom/'+src.relative_to(additions).as_posix();raw=src.read_bytes()
+            if src.suffix.lower()=='.adx':
+                if not adx_supported(raw[:56],len(raw)):continue
+                music.append((src.name,name,0xffffffff));max_pcm=max(max_pcm,4*s.unpack_from('>I',raw,12)[0] if s.unpack_from('>I',raw,12)[0]<=0x800000 else 2*1024*1024)
+            else:
+                entries=texture_entries(name,raw)
+                if not entries:continue
+                graphics.extend(entries)
+            dst=assets/name;dst.parent.mkdir(parents=True,exist_ok=True);dst.write_bytes(raw)
+    music.sort(key=lambda e:(e[0].lower(),e[1],e[2]));graphics.sort(key=lambda e:(e[1],e[2]))
+    write_catalog(assets/'debug/music.lst',music);write_catalog(assets/'debug/graphics.lst',graphics)
+    (assets/'debug/pcm_capacity.bin').write_bytes(s.pack('<I',max_pcm))
+    print('PCM capacity:',max_pcm,flush=True)
+    print('Graphic test:',len(graphics),'CTPK textures; Music test:',len(music),'ADX entries',flush=True)
     (assets/'boot.bin').write_bytes(b'PQOK')
 
 if __name__=='__main__':

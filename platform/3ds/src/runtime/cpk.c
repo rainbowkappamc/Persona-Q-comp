@@ -2,7 +2,7 @@
 #define BAD 0x50510001u
 #define MISSING 0x50510002u
 static uint8_t table[512u*1024u];
-static uint8_t compressed[128u*1024u];
+static uint8_t compressed[2u*1024u*1024u];
 static uint32_t le(const uint8_t *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static uint32_t be(const uint8_t *p){return (uint32_t)p[3]|(uint32_t)p[2]<<8|(uint32_t)p[1]<<16|(uint32_t)p[0]<<24;}
 static uint32_t eq(const uint8_t *a,const char *b){while(*a&&*a==(uint8_t)*b){a++;b++;}return !*a&&!*b;}
