@@ -7,11 +7,11 @@
 - Reproducible 3DS boot/texture demo produces CIA, CXI, ELF, 3DSX and assets under `exports/3ds/` from a decrypted original CCI/3DS or CIA. CIA includes a small self-contained RomFS/data.cpk containing original stored texture members. 3DSX uses an adjacent .assets file. Output title ID remains 000400000F7A9D00.
 - Dual-screen rendering is provisional; the supplied original CTPK/STEX/TMX data is used unchanged. Software ETC1, framebuffer composition, CPK/CRILAYLA and service adapters are reimplementations, not proven retail routine translations. The user's later local display fix has not been supplied. No full retail gameplay, full-ROM matching, or independent console/emulator validation is claimed.
 
-## Phase 1 — inventory and evidence (ongoing)
+## Phase 1 — inventory and evidence (executable-wide first pass complete; review ongoing)
 
 - Preserve original dump hashes, extracted ARM/Thumb code and section addresses. Never commit copyrighted original assets or executable bytes.
 - `make inspect`, `make index`, `make reference` produce local analysis inputs. Load reference.elf in Ghidra as ARM little-endian 32-bit v6; use the existing symbol-import script. Record real function entry, mode, boundaries, cross-references and evidence before naming functions.
-- `config/functions.csv` is the persistent reviewed/candidate inventory. It is initially seeded from the 670 unique constructor addresses plus individually documented startup, runtime and texture entries. Constructor targets are candidates, not verified implementations; full executable function enumeration remains outstanding. Expand the inventory from reviewed Ghidra exports; do not count source strings or literal data as functions.
+- `config/discovery/entries-*.csv` contains the 19,540 unique static candidates from the original executable; 19,476 decoded at their proposed entry addresses. `config/functions.csv` overlays curated statuses and symbols. Review the 64 undecodable candidates, resolve indirect calls/vtables, confirm boundaries and merge reviewed Ghidra exports. The scan is not a definitive total or proof of a function boundary. See [function analysis](function-analysis.md).
 - Run `python tools/progress.py` after updating the inventory. The README SVG and JSON derive from the same data. Do not inflate progress with adapters, guessed names, incomplete routines or duplicate addresses. See [progress rules](progress.md).
 
 ## Phase 2 — recover application startup and resource path (next)

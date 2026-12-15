@@ -5,12 +5,14 @@ on:
     branches: [main]
     paths:
       - 'config/functions.csv'
+      - 'config/discovery/**'
       - 'tools/progress.py'
       - '.github/workflows/progress.yml'
   workflow_dispatch:
   pull_request:
     paths:
       - 'config/functions.csv'
+      - 'config/discovery/**'
       - 'tools/progress.py'
       - 'docs/progress.svg'
       - 'docs/progress.json'

@@ -35,10 +35,36 @@ def load_inventory():
                 raise ValueError("Missing source symbol: " + r["address"])
     if not rows:
         raise ValueError("No tracked functions")
-    return rows
+    # Overlay curated statuses onto the executable-wide candidate catalogue.
+    curated = {int(r["address"], 16): r for r in rows}
+    discovered = {}
+    for path in sorted((ROOT / "config" / "discovery").glob("entries-*.csv")):
+        with path.open(newline="", encoding="utf-8") as stream:
+            for r in csv.DictReader(stream):
+                addr = int(r["address"], 16)
+                if addr in discovered:
+                    raise ValueError("Duplicate discovery address: " + r["address"])
+                if r["mode"] not in ("arm", "thumb") or r["disassembled"] not in ("0", "1"):
+                    raise ValueError("Invalid discovery entry: " + r["address"])
+                discovered[addr] = r
+    if not discovered:
+        raise ValueError("Missing executable-wide discovery catalogue")
+    unresolved = 0
+    for addr, r in discovered.items():
+        if addr in curated:
+            if r["mode"] != curated[addr]["mode"]:
+                raise ValueError("Discovery mode conflicts with curated entry: " + r["address"])
+            continue
+        if r["disassembled"] != "1" or "mode_overlap" in r["evidence"].split("+"):
+            unresolved += 1
+            continue
+        curated[addr] = dict(address=r["address"], mode=r["mode"],
+                             subsystem="unclassified", name="sub_" + r["address"][2:],
+                             status="candidate", source="", symbol="", test="")
+    return list(curated.values()), len(discovered), unresolved
 
 
-def render(rows):
+def render(rows, scanned, unresolved):
     counts = {state: 0 for state in STATES}
     for r in rows:
         counts[r["status"]] += 1
@@ -47,7 +73,8 @@ def render(rows):
     pct = ported * 100 / total
     parity_pct = counts["parity"] * 100 / total
     report = dict(scope="discovered_function_inventory", whole_game_total=None,
-                  total=total, counts=counts, reconstructed=ported,
+                  total=total, scanned_entries=scanned, unresolved_scan_entries=unresolved,
+                  counts=counts, reconstructed=ported,
                   reconstructed_percent=round(pct, 2),
                   parity_percent=round(parity_pct, 2))
     svg = f'''<svg xmlns="http://www.w3.org/2000/svg" width="680" height="96" viewBox="0 0 680 96" role="img" aria-label="Discovered function reconstruction: {pct:.2f}%">
@@ -67,7 +94,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Fail if committed generated files are stale")
     args = parser.parse_args()
-    report, svg = render(load_inventory())
+    report, svg = render(*load_inventory())
     outputs = {ROOT / "docs/progress.svg": svg,
                ROOT / "docs/progress.json": json.dumps(report, indent=2) + "\n"}
     for path, content in outputs.items():

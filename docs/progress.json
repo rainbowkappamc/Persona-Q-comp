@@ -1,15 +1,17 @@
 {
   "scope": "discovered_function_inventory",
   "whole_game_total": null,
-  "total": 724,
+  "total": 19476,
+  "scanned_entries": 19540,
+  "unresolved_scan_entries": 64,
   "counts": {
-    "candidate": 671,
+    "candidate": 19423,
     "reviewed": 29,
     "partial": 12,
     "host_tested": 9,
     "parity": 3
   },
   "reconstructed": 12,
-  "reconstructed_percent": 1.66,
-  "parity_percent": 0.41
+  "reconstructed_percent": 0.06,
+  "parity_percent": 0.02
 }

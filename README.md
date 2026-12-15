@@ -2,7 +2,7 @@
 
 [![Discovered function reconstruction progress](docs/progress.svg)](docs/progress.md)
 
-[Roadmap](docs/plan.md) · [Function inventory](config/functions.csv) · [Progress data](docs/progress.json) · [Session handoff](AGENTS.md)
+[Roadmap](docs/plan.md) · [Executable-wide function inventory](config/discovery) · [Curated function statuses](config/functions.csv) · [Progress data](docs/progress.json) · [Session handoff](AGENTS.md)
 
 Independent C99-first project. Original game binaries and assets remain local. The source tree follows paths found in Persona Q's executable.
 
@@ -11,6 +11,7 @@ Independent C99-first project. Original game binaries and assets remain local. T
 - Decompressed executable: 4,837,376 bytes.
 - data.cpk: 7,722 indexed members.
 - 243 original source-path references and 670 relative constructor entries.
+- Executable-wide static scan: 19,540 distinct candidate entries; 19,476 decoded, 64 unresolved. See [analysis](docs/function-analysis.md).
 - Partial C99 startup, scheduler and texture reconstruction; see the tracked progress above. No playable or matching retail build yet.
 
 ## Reproduce

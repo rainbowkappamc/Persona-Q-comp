@@ -1,0 +1,29 @@
+{
+  "total_entries": 19540,
+  "unique_addresses": 19540,
+  "modes": {
+    "arm": 19488,
+    "thumb": 52
+  },
+  "evidence": {
+    "documented": 54,
+    "direct_call": 10779,
+    "arm_stack_prologue": 15452,
+    "constructor": 670
+  },
+  "combinations": {
+    "documented": 13,
+    "direct_call+documented": 17,
+    "direct_call": 3840,
+    "arm_stack_prologue+direct_call+documented": 23,
+    "arm_stack_prologue": 8077,
+    "arm_stack_prologue+direct_call": 6899,
+    "arm_stack_prologue+documented": 1,
+    "arm_stack_prologue+constructor": 452,
+    "constructor": 218
+  },
+  "sha256": "3d7badd19e5f959dfd1b36b26653929c19be52af9a7accfaf8b3b19fca125b49",
+  "decoded_entries": 19476,
+  "undecodable_entries": 64,
+  "direct_call_sites": 47745
+}
