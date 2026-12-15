@@ -1,0 +1,16 @@
+CTPK: 256x128 ETC1; ADX: 32728 Hz, 2 channels, 5369437 frames, loop 0..5369437; PCM byte-identical to reference.
+Reference has 3 extra padded stereo frames; declared ADX sample length matches exactly.
+CTPK RGBA bytes match the previously generated engine preview exactly.
+Windows x64 GUI executable built with clang/lld-link and imports only system DLLs.
+Windows GUI and audible WaveOut output are untested.
+
+Command conversion update:
+Windows x64 PE built with clang/lld-link, all C99 units -Wall -Wextra -Werror.
+Linux build of same command dispatcher, encoder and engine decoders tested:
+- CTPK -> PNG: exact RGBA comparison to existing engine preview (256x128).
+- ADX -> WAV: exact PCM comparison to existing engine reference (5,369,437 frames, 32728 Hz stereo); smpl loop verified.
+- PNG -> CTPK -> PNG and WAV -> ADX -> WAV: valid output, original dimensions / sample count and format confirmed; re-encoding is lossy.
+- ETC1A4 alpha exact for 8x8 test with 4-bit alpha levels.
+- Mono ADX -> WAV: 100 frames, custom loop 10..80 exported as inclusive 10..79.
+- Invalid texture index, incompatible output extension and invalid option rejected; overwrite denied without --force.
+No Windows runtime or GUI playback test available in this environment.

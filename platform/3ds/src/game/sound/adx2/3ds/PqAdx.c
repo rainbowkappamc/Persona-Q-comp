@@ -1,16 +1,27 @@
 #include "pq_audio.h"
+#include "pq_cri_original.h"
 static uint32_t le(const uint8_t *p,uint32_t n){uint32_t x=0,i;for(i=0;i<n;i++)x|=(uint32_t)p[i]<<(8*i);return x;}
 static uint32_t be(const uint8_t *p,uint32_t n){uint32_t x=0;while(n--)x=(x<<8)|*p++;return x;}
 static uint32_t member(const PqAssets *a,const PqAssetEntry *e,const PqWave *w,uint32_t off,void *p,uint32_t n){if(off>w->size||n>w->size-off||w->offset>e->size||w->size>e->size-w->offset)return PQ_AUDIO_INVALID;return pq_assets_read(a,e,w->offset+off,p,n);}
+/* Original AWB handle holds a resident header/ID/offset table. This adapter
+ * reads that same region into persistent BSS, never onto the ARM stack. */
+#define AWB_META_CAP (16u+65535u*4u+65536u*4u)
+static uint8_t awb_meta[AWB_META_CAP];
 uint32_t pq_awb_find(const PqAssets *a,const PqAssetEntry *e,uint32_t id,PqWave *w){
- uint8_t h[16],b[8];uint32_t count,align,os,is,i,lo,hi,t,r;
+ uint8_t h[16];uint32_t count,align,os,is,t,bytes,r,raw,start,length,next;int32_t index;
  r=pq_assets_read(a,e,0,h,16);if(r)return r;
  if(h[0]!='A'||h[1]!='F'||h[2]!='S'||h[3]!='2'||h[4]!=1)return PQ_AUDIO_INVALID;
  os=h[5];is=h[6];count=le(h+8,4);align=le(h+12,2);
- if((os!=2&&os!=4)||(is!=2&&is!=4)||!count||count>65536||!align||(align&(align-1))||16+count*is+(count+1)*os>e->size)return PQ_AUDIO_INVALID;
- t=16+count*is;
- for(i=0;i<count;i++){r=pq_assets_read(a,e,16+i*is,b,is);if(r)return r;if(le(b,is)==id){r=pq_assets_read(a,e,t+i*os,b,2*os);if(r)return r;lo=le(b,os);hi=le(b+os,os);if(lo>UINT32_MAX-(align-1))return PQ_AUDIO_INVALID;lo=(lo+align-1)&~(align-1);if(lo<t+(count+1)*os||hi<lo||hi>e->size)return PQ_AUDIO_INVALID;w->offset=lo;w->size=hi-lo;return 0;}}
- return PQ_AUDIO_INVALID;
+ if((os!=2&&os!=4)||(is!=2&&is!=4)||!count||count>65535u||!align||(align&(align-1)))return PQ_AUDIO_INVALID;
+ t=count*is;bytes=t+(count+1)*os;
+ if(e->size<16||bytes>e->size-16||bytes>sizeof(awb_meta))return PQ_AUDIO_INVALID;
+ r=pq_assets_read(a,e,16,awb_meta,bytes);if(r)return r;
+ index=pq_cri_awb_index(awb_meta,count,is,id);if(index<0)return PQ_AUDIO_INVALID;
+ raw=le(awb_meta+t+(uint32_t)index*os,os);next=le(awb_meta+t+((uint32_t)index+1)*os,os);
+ if(raw>UINT32_MAX-(align-1))return PQ_AUDIO_INVALID;
+ pq_cri_awb_range(awb_meta+t,os,(uint32_t)index,align,&start,&length);
+ if(start<16+bytes||next<start||next>e->size)return PQ_AUDIO_INVALID;
+ w->offset=start;w->size=length;return 0;
 }
 uint32_t pq_adx_open(const PqAssets *a,const PqAssetEntry *e,const PqWave *w,PqAdx *d){
  uint8_t h[56],m[6];uint32_t r,i,blocks,framebytes;
@@ -54,7 +65,7 @@ void pq_adx_stream_init(PqAdxStream *s,const PqAdx *d){
  for(i=0;i<2;i++){s->h1[i]=d->h1[i];s->h2[i]=d->h2[i];s->loop_h1[i]=0;s->loop_h2[i]=0;}
 }
 uint32_t pq_adx_stream_chunk(const PqAssets *a,const PqAssetEntry *e,const PqWave *w,const PqAdx *d,PqAdxStream *s,int16_t *pcm,uint32_t cap,uint32_t *written){
- uint8_t buf[36*128];uint32_t end=d->loop_end?d->loop_end:d->samples,loop=d->loop_end?d->loop_start:0;
+ uint8_t *buf=s->input;uint32_t end=d->loop_end?d->loop_end:d->samples,loop=d->loop_end?d->loop_start:0;
  uint32_t target,b,n,i,c,j,k,frame,fb=d->channels*18u,r,first;int32_t v,delta,scale;
  *written=0;if(!cap||!pcm||!d->channels||d->channels>2||!end||loop>=end)return PQ_AUDIO_INVALID;
  if(s->pos==end){if(!s->loop_saved)return PQ_AUDIO_INVALID;s->pos=loop;s->block=loop/32u;for(c=0;c<2;c++){s->h1[c]=s->loop_h1[c];s->h2[c]=s->loop_h2[c];}}
@@ -64,7 +75,7 @@ uint32_t pq_adx_stream_chunk(const PqAssets *a,const PqAssetEntry *e,const PqWav
  if(target<=first||s->block!=first/32u)return PQ_AUDIO_INVALID;
  b=s->block;
  while(b<(target+31u)/32u){
-  n=(target+31u)/32u-b;if(n>128u)n=128u;
+  n=(target+31u)/32u-b;if(n>PQ_ADX_BATCH_BLOCKS)n=PQ_ADX_BATCH_BLOCKS;
   r=member(a,e,w,d->data_offset+b*fb,buf,n*fb);if(r)return r;
   for(i=0;i<n;i++){
    if(b+i==loop/32u&&!s->loop_saved){for(c=0;c<2;c++){s->loop_h1[c]=s->h1[c];s->loop_h2[c]=s->h2[c];}s->loop_saved=1;}

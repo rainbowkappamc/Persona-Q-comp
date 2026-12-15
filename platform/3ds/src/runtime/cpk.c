@@ -1,4 +1,5 @@
 #include "pq_assets.h"
+#include "pq_cri_original.h"
 #define BAD 0x50510001u
 #define MISSING 0x50510002u
 static uint8_t table[512u*1024u];
@@ -26,32 +27,50 @@ uint32_t pq_romfs_cpk(void *ctx,PqAssetRead rd,uint32_t size,uint32_t *base,uint
 /* CRI @UTF metadata. Column locations refer to the currently loaded table. */
 typedef struct {uint32_t pos,type,storage,name;} Column;
 typedef struct {uint32_t size,rows,strings,count,rowlen,ncols;Column cols[64];} Utf;
+/* The table is immutable for an open archive; cache its parsed metadata. */
+static PqAssets packet_owner;
+static uint32_t packet_off,packet_valid;
+static Utf packet_meta;
 static uint32_t width(uint32_t t){static const uint8_t w[]={1,1,2,2,4,4,8,8,4,8,4,8};return t<sizeof(w)?w[t]:0;}
 static const uint8_t *str(const Utf *u,uint32_t o){uint32_t i;if(o>=u->size-u->strings)return 0;for(i=u->strings+o;i<u->size;i++)if(!table[i])return table+u->strings+o;return 0;}
 static uint32_t packet(PqAssets *a,uint32_t off,const char *magic,Utf *u){uint8_t h[16];uint32_t r,p,i,flag,w,row=0,n;
+ if(packet_valid&&off==packet_off&&a->ctx==packet_owner.ctx&&a->read==packet_owner.read&&a->base==packet_owner.base&&a->size==packet_owner.size){
+  return 0;
+ }else{
+ packet_valid=0;
  if(off>a->size||a->size-off<16)return BAD;
  r=a->read(a->ctx,a->base+off,h,16);if(r)return r;n=le(h+8);if(!match(h,magic,4)||le(h+12)||n<32||n>sizeof(table)||n>a->size-off-16)return BAD;
- r=a->read(a->ctx,a->base+off+16,table,n);if(r)return r;if(!match(table,"@UTF",4)||be(table+4)>n-8)return BAD;
+ r=a->read(a->ctx,a->base+off+16,table,n);if(r)return r;
+ }
+ if(!match(table,"@UTF",4)||be(table+4)>n-8)return BAD;
  u->size=be(table+4)+8;u->rows=be(table+8)+8;u->strings=be(table+12)+8;u->ncols=(uint32_t)table[24]<<8|table[25];u->rowlen=(uint32_t)table[26]<<8|table[27];u->count=be(table+28);
  if(u->rows<32||u->rows>u->strings||u->strings>u->size||u->ncols>64||!u->rowlen||u->count>0xfffffu)return BAD;
  if((uint64_t)u->count*u->rowlen>u->strings-u->rows)return BAD;
  p=32;
  for(i=0;i<u->ncols;i++){Column *c=&u->cols[i];if(p>u->rows||u->rows-p<5)return BAD;flag=table[p];c->type=flag&15;c->storage=flag&240;c->name=be(table+p+1);p+=5;w=width(c->type);if(!w||!str(u,c->name))return BAD;
  if(c->storage==0x30){c->pos=p;if(w>u->rows-p)return BAD;p+=w;}else if(c->storage==0x50){c->pos=row;row+=w;if(row>u->rowlen)return BAD;}else if(c->storage==0x10)c->pos=0;else return BAD;}
+ packet_owner=*a;packet_off=off;packet_valid=1;
  return 0;
 }
-static const Column *column(const Utf *u,const char *name){uint32_t i;for(i=0;i<u->ncols;i++)if(eq(str(u,u->cols[i].name),name))return &u->cols[i];return 0;}
-static uint32_t val(const Utf *u,const char *name,uint32_t row,uint32_t *v){const Column *c=column(u,name);const uint8_t *p;uint32_t w;if(!c||row>=u->count||c->storage==0x10)return BAD;p=table+c->pos;if(c->storage==0x50)p+=u->rows+row*u->rowlen;w=width(c->type);if(w==8){if(be(p))return BAD;p+=4;w=4;}*v=w==4?be(p):w==2?((uint32_t)p[0]<<8|p[1]):p[0];return 0;}
-uint32_t pq_cpk_open(PqAssets *a,void *ctx,PqAssetRead rd,uint32_t size,uint32_t base){Utf u;uint32_t r,content,toc,count;a->ctx=ctx;a->read=rd;a->base=base;a->size=size;a->format=1;a->count=0;
- r=packet(a,0,"CPK ",&u);if(r)return r;if(val(&u,"ContentOffset",0,&content)||val(&u,"TocOffset",0,&toc)||val(&u,"Files",0,&count))return BAD;
- a->toc=toc;a->origin=content<toc?content:toc;r=packet(a,toc,"TOC ",&u);if(r)return r;if(u.count!=count)return BAD;a->count=count;return 0;
+/* 0031BCB0..0031BD8C: odd leading column, then pairs, in original order.
+ * Native descriptor names are adapted to validated on-disk string offsets. */
+static const Column *column(const Utf *u,const char *name){uint32_t i=0;
+ if(u->ncols&1u){if(eq(str(u,u->cols[0].name),name))return &u->cols[0];i=1;}
+ for(;i<u->ncols;i+=2){if(eq(str(u,u->cols[i].name),name))return &u->cols[i];if(eq(str(u,u->cols[i+1].name),name))return &u->cols[i+1];}return 0;
 }
-uint32_t pq_cpk_find(const PqAssets *a,const char *name,PqAssetEntry *e){Utf u;uint32_t r,i,d,n,off,stored,decoded;const uint8_t *dir,*file;const char *p;PqAssets copy=*a;
- r=packet(&copy,a->toc,"TOC ",&u);if(r)return r;
- for(i=0;i<u.count;i++){if(val(&u,"DirName",i,&d)||val(&u,"FileName",i,&n))return BAD;dir=str(&u,d);file=str(&u,n);if(!dir||!file)return BAD;p=name;
+static uint32_t colval(const Utf *u,const Column *c,uint32_t row,uint32_t *v){const uint8_t *p;uint32_t w;if(!c||row>=u->count||c->storage==0x10)return BAD;p=table+c->pos;if(c->storage==0x50)p=table+pq_cri_utf_row_offset(u->rows,u->rowlen,row,c->pos);w=width(c->type);if(w==8){if(be(p))return BAD;p+=4;w=4;}*v=pq_cri_utf_be32(p,w);return 0;}
+static uint32_t val(const Utf *u,const char *name,uint32_t row,uint32_t *v){return colval(u,column(u,name),row,v);}
+uint32_t pq_cpk_open(PqAssets *a,void *ctx,PqAssetRead rd,uint32_t size,uint32_t base){Utf *u=&packet_meta;uint32_t r,content,toc,count;packet_valid=0;a->ctx=ctx;a->read=rd;a->base=base;a->size=size;a->format=1;a->count=0;a->toc=0;a->origin=0;
+ r=packet(a,0,"CPK ",u);if(r)return r;if(val(u,"ContentOffset",0,&content)||val(u,"TocOffset",0,&toc)||val(u,"Files",0,&count))return BAD;
+ a->toc=toc;a->origin=content<toc?content:toc;r=packet(a,toc,"TOC ",u);if(r)return r;if(u->count!=count)return BAD;a->count=count;return 0;
+}
+uint32_t pq_cpk_find(const PqAssets *a,const char *name,PqAssetEntry *e){Utf *u=&packet_meta;uint32_t r,i,d,n,off,stored,decoded;const uint8_t *dir,*file;const char *p;const Column *dc,*nc;PqAssets copy=*a;
+ r=packet(&copy,a->toc,"TOC ",u);if(r)return r;
+ dc=column(u,"DirName");nc=column(u,"FileName");
+ for(i=0;i<u->count;i++){if(colval(u,dc,i,&d)||colval(u,nc,i,&n))return BAD;dir=str(u,d);file=str(u,n);if(!dir||!file)return BAD;p=name;
  if(*dir&&!eq(dir,"<NULL>")){while(*dir&&*dir==(uint8_t)*p){dir++;p++;}if(*dir||*p!='/')continue;p++;}
  if(!eq(file,p))continue;
- if(val(&u,"FileOffset",i,&off)||val(&u,"FileSize",i,&stored)||val(&u,"ExtractSize",i,&decoded))return BAD;
+ if(val(u,"FileOffset",i,&off)||val(u,"FileSize",i,&stored)||val(u,"ExtractSize",i,&decoded))return BAD;
  if(a->origin>a->size||off>a->size-a->origin||stored>a->size-a->origin-off)return BAD;
  e->offset=off+a->origin;e->size=decoded;e->stored_size=stored;return 0;}
  return MISSING;

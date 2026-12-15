@@ -1,0 +1,36 @@
+Host C99 encoder: Clang -std=c99 -O2 -Wall -Wextra -Werror.
+Windows x64 cross-build: Clang/LLD, PE32+ console, imports only msvcrt,
+kernel32 and ole32. No Windows or Citra execution performed.
+
+Existing Persona Q engine decoder tests:
+- Supplied WebP -> 256x128 CTPK ETC1 -> engine decoded RGBA PASS.
+- Synthetic alpha PNG -> 128x64 CTPK ETC1A4 -> engine decoded RGBA PASS.
+- 44.1 kHz stereo PCM16 WAV -> ADX 32728 Hz stereo, 65456 samples,
+  loop 3200..64000: full decode, streamed decode, loop restart PASS.
+- Stereo PCM matched FFmpeg reference exactly for all 65456 declared frames
+  (FFmpeg also outputs 16 block-padding frames, excluded from comparison).
+- Same WAV -> mono ADX, unaligned loop 123..60001: PASS.
+- MP3 via FFmpeg -> stereo ADX no embedded loop: PASS, including engine's
+  fallback whole-track loop.
+- Actual project prepare_assets.texture_entries() accepted example CTPK.
+- Actual project prepare_assets.adx_supported() accepted stereo ADX.
+
+verify_engine.c is an independent integration harness; compile against the
+current Persona Q platform/3ds include folder and source files:
+  src/runtime/assets.c
+  src/runtime/cpk.c
+  src/game/sound/adx2/3ds/PqAdx.c
+  src/asdsdk/Sys/Graphics/texture/PqTextureDecode.c
+  src/asdsdk/Sys/Graphics/texture/AsdGxTexture.c
+  src/asdsdk/Sys/Graphics/texture/AsdTexTMX.c
+Usage: verify_engine ctpk input.ctpk output.rgba
+       verify_engine adx input.adx output.pcm
+
+WinForms update:
+- Windows x64 native launcher and encoder compiled and linked with Clang/LLD.
+  The launcher adds imports from user32 and kernel32 for GUI startup.
+- Linux C99 regression: example CTPK and looped ADX byte-identical to v1.
+- Actual WinForms frontend source is supplied. No .NET compiler or Windows
+  runtime was available locally. On Windows the launcher compiles the form
+  with the installed .NET Framework compiler if the helper is absent.
+  GUI compilation and Windows execution have not been independently tested.

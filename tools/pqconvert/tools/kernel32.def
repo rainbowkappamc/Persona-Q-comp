@@ -1,0 +1,22 @@
+LIBRARY kernel32.dll
+EXPORTS
+GetTempPathA
+GetTempFileNameA
+GetConsoleProcessList
+MultiByteToWideChar
+ExitProcess
+GetModuleFileNameW
+GetWindowsDirectoryW
+GetTempPathW
+GetTempFileNameW
+GetFileAttributesW
+DeleteFileW
+CreateDirectoryW
+RemoveDirectoryW
+CreateProcessW
+CloseHandle
+GetExitCodeProcess
+WaitForSingleObject
+GetConsoleWindow
+
+GetFileAttributesExW

@@ -1,0 +1,56 @@
+name: Windows asset tools
+on:
+  push:
+    paths:
+      - 'tools/pqconvert/**'
+      - 'tools/pqview/**'
+      - 'tools/make_morgana_art.py'
+      - 'platform/3ds/art/**'
+      - 'assets/**'
+      - '.github/workflows/tools.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-tools:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build PQConvert and PQView
+        shell: cmd
+        run: |
+          set "PATH=C:\Program Files\LLVM\bin;%PATH%"
+          call tools\pqconvert\build.bat < nul
+          if errorlevel 1 exit /b 1
+          call tools\pqview\build.bat < nul
+          if errorlevel 1 exit /b 1
+      - name: Test conversions and icon setup
+        shell: pwsh
+        run: |
+          $v = '.\tools\pqview\pqview.exe'
+          & $v convert assets/customgraphictest.ctpk "$env:RUNNER_TEMP\test.png" --force
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (Test-Path assets/adxtest1.adx) {
+            & $v convert assets/adxtest1.adx "$env:RUNNER_TEMP\test.wav" --force
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } else {
+            python -c "import wave; w=wave.open(r'$env:RUNNER_TEMP\test.wav','wb'); w.setparams((1,2,32728,0,'NONE','not compressed')); w.writeframes(bytes(32728*2)); w.close()"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          & $v convert "$env:RUNNER_TEMP\test.png" "$env:RUNNER_TEMP\test.ctpk" --size 256x128 --force
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $v convert "$env:RUNNER_TEMP\test.wav" "$env:RUNNER_TEMP\test.adx" --stereo --force
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-Item platform/3ds/art/icon.rgb565).Length -ne 5760) { throw 'Invalid SMDH icon size' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Persona-Q-Windows-tools
+          path: |
+            tools/pqconvert/pqconvert.exe
+            tools/pqconvert/pqconvert.winforms.exe
+            tools/pqconvert/src/PQConvertForm.cs
+            tools/pqconvert/art/morgana.png
+            tools/pqconvert/README.txt
+            tools/pqview/pqview.exe
+            tools/pqview/README.txt
+            assets/customgraphictest.ctpk

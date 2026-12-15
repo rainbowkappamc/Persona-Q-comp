@@ -88,9 +88,10 @@ static uint32_t srv_start(uint32_t *srv) {
 static uint32_t gsp_handle, gsp_event, gsp_thread;
 static volatile uint8_t *gsp_shared;
 static uint8_t *top_fb, *bottom_fb;
-static uint8_t *debug_fb, *blank_fb;
+static uint8_t *debug_fb, *debug_back, *top_back, *blank_fb;
+static uint8_t *visible_fb[2];
+static uint64_t last_swap[2];
 static volatile uint32_t *hid_shared;
-static uint32_t pending_screen[2];
 volatile uint32_t pq_debug_result=0xffffffffu, pq_debug_opened, pq_debug_music=1, pq_debug_graphics=1, pq_game_pressed;
 static PqDebug debug_menu;
 static PqDebugEntry catalogs[2][PQ_DEBUG_MAX_ENTRIES];
@@ -107,12 +108,13 @@ static uint32_t alloc_linear(uint32_t *out,uint32_t size) {
     __asm__ volatile("svc 0x01" : "+r"(a), "+r"(b), "+r"(c), "+r"(d), "+r"(e) : : "r12","lr","cc","memory");
     *out=b;return a;
 }
-static uint32_t create_event(uint32_t *out) {
+static uint32_t create_event_mode(uint32_t *out,uint32_t mode) {
     register uint32_t a __asm__("r0")=0;
-    register uint32_t b __asm__("r1")=0;
+    register uint32_t b __asm__("r1")=mode;
     __asm__ volatile("svc 0x17" : "+r"(a), "+r"(b) : : "r2","r3","r12","lr","cc","memory");
     *out=b;return a;
 }
+static uint32_t create_event(uint32_t *out){return create_event_mode(out,0);}
 static uint32_t map_shared(uint32_t handle) {
     register uint32_t a __asm__("r0")=handle;
     register uint32_t b __asm__("r1")=0x10000000u;
@@ -132,8 +134,10 @@ static uint32_t debug_start(uint32_t srv){
       register uint32_t d __asm__("r3")=0x10000000u;
       __asm__ volatile("svc 0x1f" : "+r"(a),"+r"(b),"+r"(c1),"+r"(d) : : "r12","lr","cc","memory");
       if(a)return a; }
-    r=alloc_linear(&addr,0x80000u);if(r)return r;
+    /* Keep a complete hidden drawing page for each changing screen. */
+    r=alloc_linear(&addr,0x100000u);if(r)return r;
     blank_fb=(uint8_t *)(uintptr_t)addr;debug_fb=blank_fb+0x47000u;
+    debug_back=debug_fb+0x39000u;top_back=debug_back+0x39000u;
     for(i=0;i<400u*240u*3u;i++)blank_fb[i]=0;
     hid_shared=(volatile uint32_t *)0x10002000u;
     return 0;
@@ -189,6 +193,27 @@ static uint32_t present_one(uint32_t screen,uint8_t *fb,uint32_t width) {
       } while(status); }
     return 0;
 }
+/* ARM11 system tick: 268123480 Hz. Two LCD periods are about 9M ticks.
+ * A previous scanout page is not writable until two refresh intervals
+ * have elapsed after its replacement. No waiting or drawing while idle. */
+static uint64_t display_ticks(void){
+    register uint32_t lo __asm__("r0");
+    register uint32_t hi __asm__("r1");
+    __asm__ volatile("svc 0x28" : "=r"(lo),"=r"(hi) : : "r2","r3","r12","lr","cc","memory");
+    return ((uint64_t)hi<<32)|lo;
+}
+static void display_retire(uint32_t screen){
+    if(display_ticks()-last_swap[screen]<9400000u) sleep_ns(35000000u);
+}
+/* The boot fallback may leave the relay dirty flag set. Retire that
+ * descriptor after the synchronous swap so it cannot replay later. */
+static void display_clear_pending(volatile uint8_t *header){
+    volatile uint32_t *h=(volatile uint32_t *)header;uint32_t old,status,next;
+    do { __asm__ volatile("ldrex %0,[%1]" : "=&r"(old) : "r"(h) : "memory");
+         next=old&~0xff00u;
+         __asm__ volatile("strex %0,%2,[%1]" : "=&r"(status) : "r"(h),"r"(next) : "memory");
+    }while(status);
+}
 static uint32_t display_show(void) {
     volatile uint32_t *c=ipc();uint32_t r;
     r=present_one(0,top_fb,400);if(r) return r;
@@ -204,30 +229,28 @@ static uint32_t display_show(void) {
           c[0]=0x00050200u;c[1]=screen;
           for(i=0;i<7;i++)c[2+i]=info[i];
           r=send(gsp_handle);if(r)return r;
+          display_clear_pending(h);
         }
       }
     }
+    visible_fb[0]=top_fb;visible_fb[1]=bottom_fb;
+    last_swap[0]=last_swap[1]=display_ticks();
     c[0]=0x000b0040u;c[1]=0;return send(gsp_handle);
 }
-/* Runtime-only screen changes: never swap the unaffected screen. */
-static void debug_present(uint32_t screen,uint8_t *fb){
-    uint32_t r=present_one(screen,fb,screen?320u:400u);
-    if(r){pq_debug_result=r;return;}
-    pending_screen[screen]=1;
-}
-static void debug_present_pending(void){
-    uint32_t screen,i,r;volatile uint32_t *c=ipc();
-    for(screen=0;screen<2;screen++)if(pending_screen[screen]){
-        volatile uint8_t *h=gsp_shared+0x200u+gsp_thread*0x80u+screen*0x40u;
-        if(!h[1]){pending_screen[screen]=0;continue;}
-        if(++pending_screen[screen]<6u)continue;
-        /* Same fallback as boot, but scoped to the changed screen. */
-        {volatile uint32_t *info=(volatile uint32_t *)(h+4u+(h[0]&1u)*28u);
-         c[0]=0x00050200u;c[1]=screen;
-         for(i=0;i<7;i++)c[2+i]=info[i];
-         r=send(gsp_handle);if(r)pq_debug_result=r;}
-        pending_screen[screen]=0;
-    }
+/* Runtime debug presentation uses one synchronous GSP buffer swap per
+ * completed change. Never queue a second relay swap for the same frame,
+ * and never clear/draw into the currently scanned-out page. */
+static uint32_t debug_present(uint32_t screen,uint8_t *fb){
+    volatile uint32_t *c=ipc();uint32_t r,width=screen?320u:400u;
+    if(visible_fb[screen]==fb)return 0;
+    c[0]=0x00080082u;c[1]=(uint32_t)(uintptr_t)fb;c[2]=width*240u*3u;c[3]=0;c[4]=0xffff8001u;
+    r=send(gsp_handle);if(r){pq_debug_result=r;return r;}
+    c[0]=0x00050200u;c[1]=screen;
+    c[2]=0;c[3]=(uint32_t)(uintptr_t)fb;c[4]=c[3];c[5]=720;
+    c[6]=screen?0x101u:0x141u;c[7]=0;c[8]=0;
+    r=send(gsp_handle);if(r){pq_debug_result=r;return r;}
+    visible_fb[screen]=fb;last_swap[screen]=display_ticks();
+    return 0;
 }
 static void debug_tick(void){
     uint32_t game=0,changes;
@@ -245,14 +268,17 @@ static void debug_tick(void){
     }
     if(changes&PQ_DEBUG_PICK_GRAPHICS){
         debug_menu.error=graphic_select(debug_menu.requested[1])!=0;
-        if(!debug_menu.error&&debug_menu.graphics)debug_present(0,top_fb);
     }
     if(changes&PQ_DEBUG_GRAPHICS)debug_present(0,debug_menu.graphics?top_fb:blank_fb);
     if(changes&PQ_DEBUG_REDRAW){
-        if(debug_menu.opened){if(debug_menu.submenu)pq_debug_draw_catalog(debug_fb,&debug_menu,catalogs[debug_menu.submenu-1]);else pq_debug_draw(debug_fb,&debug_menu,pq_audio_result==0);debug_present(1,debug_fb);}
-        else debug_present(1,debug_menu.graphics?bottom_fb:blank_fb);
+        if(debug_menu.opened){
+            uint8_t *old;
+            display_retire(1);
+            if(debug_menu.submenu)pq_debug_draw_catalog(debug_back,&debug_menu,catalogs[debug_menu.submenu-1]);
+            else pq_debug_draw(debug_back,&debug_menu,pq_audio_result==0);
+            if(!debug_present(1,debug_back)){old=debug_fb;debug_fb=debug_back;debug_back=old;}
+        }else debug_present(1,debug_menu.graphics?bottom_fb:blank_fb);
     }
-    debug_present_pending();
 }
 static int runtime_smoke(void) {
     uint32_t words[4]={1,2,3,4}, base,size;
@@ -323,8 +349,9 @@ static uint8_t dsp_component[0xc288] __attribute__((aligned(16)));
 static uint32_t dsp_handle,dsp_irq,dsp_sem,dsp_ready;
 static volatile uint8_t *dsp_vars[16][2];
 static uint16_t dsp_frame;
-static uint32_t pcm_address,pcm_capacity,pcm_physical,dsp_playing;
-#define STREAM_FRAMES 262144u
+static uint32_t pcm_address,pcm_physical,dsp_playing;
+#define STREAM_FRAMES 65536u
+#define PCM_CAPACITY (2u*STREAM_FRAMES*4u)
 static PqAssetEntry stream_entry;
 static PqWave stream_wave;
 static PqAdx stream_adx;
@@ -370,6 +397,18 @@ static uint32_t dsp_publish(void){
     r=dsp_signal();dsp_frame++;if(!dsp_frame)dsp_frame=2;
     return r;
 }
+/* Query the kernel mapping before touching DSP-provided addresses. */
+static uint32_t dsp_check_mapping(uint32_t addr,uint32_t size){
+    register uint32_t a __asm__("r0")=0;
+    register uint32_t b __asm__("r1")=0;
+    register uint32_t c __asm__("r2")=addr;
+    register uint32_t d __asm__("r3");
+    register uint32_t e __asm__("r4"),f __asm__("r5");
+    if(!pq_dsp_range_ok(addr,size,0x1ff00000u,0x80000u,3))return PQ_AUDIO_INVALID;
+    __asm__ volatile("svc 0x02" : "+r"(a),"+r"(b),"+r"(c),"=r"(d),"=r"(e),"=r"(f) : : "r12","lr","cc","memory");
+    if(a)return a;
+    return pq_dsp_range_ok(addr,size,b,c,d)?0:PQ_AUDIO_INVALID;
+}
 static uint32_t dsp_init(uint32_t srv){
     volatile uint32_t *c=ipc();uint32_t r,i,j,addr,hello=0;uint16_t count=0,vars[16];
     pq_dsp_stage=1;r=get_service(srv,"dsp::DSP",&dsp_handle);if(r)return r;
@@ -378,7 +417,7 @@ static uint32_t dsp_init(uint32_t srv){
     c[0]=0x001100c2u;c[1]=sizeof(dsp_component);c[2]=0xff;c[3]=0xff;
     c[4]=(sizeof(dsp_component)<<4)|0xau;c[5]=(uint32_t)(uintptr_t)dsp_component;
     r=send(dsp_handle);if(r)return r;if(!(c[2]&255u))return PQ_AUDIO_INVALID;
-    pq_dsp_stage=3;r=create_event(&dsp_irq);if(r)return r;
+    pq_dsp_stage=3;r=create_event_mode(&dsp_irq,1);if(r)return r;
     c[0]=0x00150082u;c[1]=2;c[2]=2;c[3]=0;c[4]=dsp_irq;r=send(dsp_handle);if(r)return r;
     c[0]=0x00160000u;r=send(dsp_handle);if(r)return r;dsp_sem=c[3];if(!dsp_sem)return PQ_AUDIO_INVALID;
     r=dsp_set(0x00170040u,0x2000);if(r)return r;
@@ -392,7 +431,10 @@ static uint32_t dsp_init(uint32_t srv){
     /* Retail 0x4673B0: map each variable and its bank-1 counterpart. */
     for(i=0;i<count;i++)for(j=0;j<2;j++){
         c[0]=0x000c0040u;c[1]=vars[i]|(j<<16);r=send(dsp_handle);if(r)return r;addr=c[2];
-        if(addr<0x1ff00000u||addr>=0x1ff80000u||(addr&1u))return PQ_AUDIO_INVALID;
+        if(i==0||i==1||i==2||i==4){
+            uint32_t size=i==0?2u:i==1?24u*PQ_DSP_SOURCE_SIZE:i==2?PQ_DSP_STATUS_SIZE:44u;
+            r=dsp_check_mapping(addr,size);if(r)return r;
+        }
         dsp_vars[i][j]=(volatile uint8_t *)(uintptr_t)addr;
     }
     r=dsp_set(0x00070040u,0x4000);if(r)return r;
@@ -405,19 +447,21 @@ static uint32_t dsp_sync(void){
     counter=*(volatile uint16_t *)dsp_vars[0][(~dsp_frame)&1u];
     if(counter){dsp_frame=(uint16_t)(counter+1u);if(!dsp_frame)dsp_frame=2;}
     status=dsp_vars[2][dsp_frame&1u];
-    pq_dsp_position=pq_dsp_rotate(*(volatile uint32_t *)(status+4));
+    pq_dsp_position=pq_dsp_rotate(pq_dsp_read32(status+4));
     pq_dsp_sequence=*(volatile uint16_t *)(status+8);
     return 0;
 }
 static void music_pump(void){
-    if(dsp_sync())return;
+    uint32_t r0=dsp_sync();
+    if(r0){pq_audio_result=r0;if(pq_dsp_timeouts>=120u){dsp_ready=0;streaming=0;dsp_playing=0;}return;}
+    pq_dsp_timeouts=0;
     if(streaming&&pq_dsp_sequence==stream_ids[stream_current^1u]){
         uint32_t retired=stream_current,frames,r;volatile uint8_t *source=dsp_vars[1][dsp_frame&1u];
         stream_current^=1u;
         r=stream_fill(retired,&frames);
-        if(r){pq_audio_result=r;streaming=0;*(volatile uint16_t *)(source+160)=0;*(volatile uint32_t *)source=0x30010000u;dsp_playing=0;}
+        if(r){pq_audio_result=r;streaming=0;*(volatile uint16_t *)(source+160)=0;pq_dsp_write32(source,0x30010000u);dsp_playing=0;}
         else {stream_next_id=(stream_next_id%65535u)+1u;stream_ids[retired]=stream_next_id;
-            *(volatile uint16_t *)(source+74)=0;*(volatile uint32_t *)source=0;
+            *(volatile uint16_t *)(source+74)=0;pq_dsp_write32(source,0);
             pq_dsp_queue(source,stream_slot,pcm_physical+retired*STREAM_FRAMES*4u,frames,stream_next_id);stream_slot=(stream_slot+1u)&3u;}
     }
     if(dsp_publish()){dsp_ready=0;return;}
@@ -431,7 +475,7 @@ static uint32_t music_stop(void){
     source=dsp_vars[1][dsp_frame&1u];
     *(volatile uint16_t *)(source+160)=0;
     *(volatile uint16_t *)(source+162)=1;
-    *(volatile uint32_t *)source=0x30010000u;
+    pq_dsp_write32(source,0x30010000u);
     r=dsp_publish();if(r)return r;
     r=dsp_sync();if(r)return r;
     pq_dsp_enable(dsp_vars[1][dsp_frame&1u],0);
@@ -442,8 +486,7 @@ static uint32_t music_stop(void){
 }
 static uint32_t music_select(uint32_t index){
     const PqAssets *assets=&music_assets;PqAssetEntry entry;PqWave wave;PqAdx adx;
-    uint32_t r,bytes,end,i,frames0=0,frames1=0;volatile uint32_t *c=ipc();volatile uint8_t *source;
-    int16_t *pcm;
+    uint32_t r,i,frames0=0,frames1=0;volatile uint8_t *source;
     if(index>=debug_menu.count[0]||!dsp_ready)return PQ_AUDIO_INVALID;
     r=pq_assets_find(assets,catalogs[0][index].path,&entry);if(r)return r;
     if(catalogs[0][index].index==PQ_DEBUG_NONE){wave.offset=0;wave.size=entry.size;}
@@ -451,16 +494,9 @@ static uint32_t music_select(uint32_t index){
     r=pq_adx_open(assets,&entry,&wave,&adx);if(r)return r;
     r=music_stop();if(r)return r;
     streaming=0;
-    if(adx.samples>pcm_capacity/4u){
-        if(pcm_capacity<2u*STREAM_FRAMES*4u)return PQ_AUDIO_CAPACITY;
-        stream_entry=entry;stream_wave=wave;stream_adx=adx;pq_adx_stream_init(&stream_state,&stream_adx);
-        r=stream_fill(0,&frames0);if(r)return r;r=stream_fill(1,&frames1);if(r)return r;
-    }else{
-    bytes=adx.samples*4u;pcm=(int16_t *)(uintptr_t)pcm_address;
-    r=pq_adx_decode_stereo(assets,&entry,&wave,&adx,pcm,bytes/2u);if(r)return r;
-    if(adx.channels==1)for(i=adx.samples;i>0;i--){int16_t v=pcm[i-1];pcm[2*i-2]=v;pcm[2*i-1]=v;}
-    c[0]=0x00130082u;c[1]=pcm_address;c[2]=bytes;c[3]=0;c[4]=0xffff8001u;r=send(dsp_handle);if(r)return r;
-    }
+    stream_entry=entry;stream_wave=wave;stream_adx=adx;pq_adx_stream_init(&stream_state,&stream_adx);
+    r=stream_fill(0,&frames0);if(r)return r;r=stream_fill(1,&frames1);if(r)return r;
+    if(!frames0||!frames1)return PQ_AUDIO_INVALID;
     r=dsp_sync();if(r)return r;
     pq_dsp_stage=7;
     pq_dsp_master(dsp_vars[4][dsp_frame&1u]);
@@ -468,14 +504,11 @@ static uint32_t music_select(uint32_t index){
     for(i=1;i<24;i++){
         volatile uint8_t *p=source+i*PQ_DSP_SOURCE_SIZE;
         *(volatile uint16_t *)(p+160)=0;*(volatile uint16_t *)(p+162)=1;
-        *(volatile uint32_t *)p=0x30010000u;
+        pq_dsp_write32(p,0x30010000u);
     }
-    end=adx.loop_end?adx.loop_end:adx.samples;
-    if(frames0){
-        pq_dsp_source(source,pcm_physical,frames0,0,0);
-        pq_dsp_queue(source,0,pcm_physical+STREAM_FRAMES*4u,frames1,2);
-        stream_ids[0]=1;stream_ids[1]=2;stream_next_id=2;stream_current=0;stream_slot=1;streaming=1;
-    }else pq_dsp_source(source,pcm_physical,end,adx.loop_start,1);
+    pq_dsp_source(source,pcm_physical,frames0,0,0);
+    pq_dsp_queue(source,0,pcm_physical+STREAM_FRAMES*4u,frames1,2);
+    stream_ids[0]=1;stream_ids[1]=2;stream_next_id=2;stream_current=0;stream_slot=1;streaming=1;
     r=dsp_publish();if(r)return r;
     debug_menu.active[0]=index;dsp_playing=1;
     pq_audio_samples=adx.samples;pq_audio_rate=adx.rate;pq_audio_loop_start=adx.loop_start;
@@ -507,14 +540,17 @@ static uint32_t graphic_select(uint32_t index){
     r=pq_assets_read(&music_assets,&e,0,texture_input,e.size);if(r)return r;
     r=(uint32_t)pq_texture_info(texture_input,e.size,v->index,&info);if(r)return r;
     r=(uint32_t)pq_texture_decode(texture_input,e.size,v->index,texture_rgba,sizeof(texture_rgba));if(r)return r;
+    display_retire(0);
     for(i=0;fiction[i]&&fiction[i]==v->path[i];i++){}
     if(!fiction[i]&&!v->path[i]&&v->index==0&&info.width==512&&info.height==256)
-        pq_display_native_region(top_fb,400u,texture_rgba,info.width,info.height,0u,8u,0u);
+        pq_display_native_region(top_back,400u,texture_rgba,info.width,info.height,0u,8u,0u);
     else {
         draw_w=info.width;draw_h=info.height;
         while(draw_w>400u||draw_h>240u){draw_w=(draw_w+1u)/2u;draw_h=(draw_h+1u)/2u;}
-        pq_display_compose(top_fb,400u,texture_rgba,info.width,info.height,draw_w,draw_h,0u);
+        pq_display_compose(top_back,400u,texture_rgba,info.width,info.height,draw_w,draw_h,0u);
     }
+    if(debug_menu.graphics){r=debug_present(0,top_back);if(r)return r;}
+    {uint8_t *old=top_fb;top_fb=top_back;top_back=old;}
     debug_menu.active[1]=index;return 0;
 }
 static uint32_t music_start(uint32_t srv,const PqAssets *assets){
@@ -522,13 +558,10 @@ static uint32_t music_start(uint32_t srv,const PqAssets *assets){
     r=pq_assets_find(assets,"sound/dsp_component.bin",&entry);if(r)return r;
     if(entry.size!=sizeof(dsp_component))return PQ_AUDIO_INVALID;
     r=pq_assets_read(assets,&entry,0,dsp_component,sizeof(dsp_component));if(r)return r;
-    r=pq_assets_find(assets,"debug/pcm_capacity.bin",&entry);if(r)return r;
-    if(entry.size!=4u)return PQ_AUDIO_INVALID;
-    r=pq_assets_read(assets,&entry,0,&pcm_capacity,4u);if(r)return r;
-    if(!pcm_capacity||pcm_capacity>32u*1024u*1024u)return PQ_AUDIO_CAPACITY;
-    r=alloc_linear(&pcm_address,(pcm_capacity+4095u)&~4095u);if(r)return r;
-    if(pcm_address>=0x14000000u&&pcm_address<0x1c000000u)pcm_physical=pcm_address+0x0c000000u;
-    else if(pcm_address>=0x30000000u&&pcm_address<0x40000000u)pcm_physical=pcm_address-0x10000000u;
+    /* Fixed half-MiB pool, independent of track duration or catalogue. */
+    r=alloc_linear(&pcm_address,PCM_CAPACITY);if(r)return r;
+    if(pcm_address>=0x14000000u&&pcm_address<=0x1c000000u-PCM_CAPACITY)pcm_physical=pcm_address+0x0c000000u;
+    else if(pcm_address>=0x30000000u&&pcm_address<=0x40000000u-PCM_CAPACITY)pcm_physical=pcm_address-0x10000000u;
     else return PQ_AUDIO_INVALID;
     r=dsp_init(srv);if(r)return r;
     dsp_ready=1;

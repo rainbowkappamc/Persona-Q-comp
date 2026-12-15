@@ -44,12 +44,15 @@ for i in range(28):put(ex,0x370+4*i,'<I',cap[i] if i<len(cap) else 0xffffffff)
 ex[0x3f1]=1;ex[0x3ff]=2
 # Access descriptor mirrors ACI; unsigned homebrew, no retail signature.
 ex[0x600:0x800]=ex[0x200:0x400];ex[0x60e]=5;ex[0x60f]=0x18
-# Generate text-only SMDH metadata with empty (black) icon fields; no artwork.
+# Generate SMDH metadata with the temporary Morgana icon.
 smdh=bytearray(0x36c0);smdh[:4]=b'SMDH'
 for i in range(12):
     p=8+0x200*i
     for off,s in [(0,'PQ Boot Proof'),(0x80,'C99 ARM11 runtime smoke test'),(0x180,'Persona-Q-comp')]:setstr(smdh,p+off,s.encode('utf-16le'))
 put(smdh,0x2018,'<I',0x7fffffff);put(smdh,0x2028,'<I',0x101)
+icon=pathlib.Path(__file__).with_name('art').joinpath('icon.rgb565').read_bytes()
+assert len(icon)==0x1680
+smdh[0x2040:0x36c0]=icon
 # ExeFS entries are independently generated; no banner or RomFS.
 fs=bytearray(0x200);payload=b''
 for i,(name,data) in enumerate([(b'.code',code),(b'icon',bytes(smdh))]):

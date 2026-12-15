@@ -1,0 +1,6 @@
+Input: adxtest1.wav (user-supplied PCM16 stereo 44100 Hz)
+Converted with existing PQConvert C99 encoder, --stereo; default full-track loop.
+Output: assets/adxtest1.adx, ADX v4, 32728 Hz, stereo, 5369437 frames, loop 0..5369437 (exclusive).
+Full decode, streaming decode, loop boundary: PASS (existing engine decoder).
+FFmpeg reference: all declared PCM frames match exactly.
+Windows GUI and native DSP playback not tested in this pass.

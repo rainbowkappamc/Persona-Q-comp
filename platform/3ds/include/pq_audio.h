@@ -11,7 +11,9 @@ uint32_t pq_awb_find(const PqAssets*,const PqAssetEntry*,uint32_t,PqWave*);
 uint32_t pq_adx_open(const PqAssets*,const PqAssetEntry*,const PqWave*,PqAdx*);
 uint32_t pq_adx_decode(const PqAssets*,const PqAssetEntry*,const PqWave*,const PqAdx*,int16_t*,uint32_t);
 uint32_t pq_adx_decode_stereo(const PqAssets*,const PqAssetEntry*,const PqWave*,const PqAdx*,int16_t*,uint32_t);
-typedef struct {uint32_t pos,block,loop_saved;int32_t h1[2],h2[2],loop_h1[2],loop_h2[2];} PqAdxStream;
+/* Caller-owned read workspace: the 3DS runtime keeps this state in BSS. */
+#define PQ_ADX_BATCH_BLOCKS 512u
+typedef struct {uint32_t pos,block,loop_saved;int32_t h1[2],h2[2],loop_h1[2],loop_h2[2];uint8_t input[36u*PQ_ADX_BATCH_BLOCKS];} PqAdxStream;
 void pq_adx_stream_init(PqAdxStream*,const PqAdx*);
 uint32_t pq_adx_stream_chunk(const PqAssets*,const PqAssetEntry*,const PqWave*,const PqAdx*,PqAdxStream*,int16_t*,uint32_t,uint32_t*);
 #endif

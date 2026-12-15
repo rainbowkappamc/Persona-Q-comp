@@ -3,7 +3,7 @@
  * (0x4674D0, 0x467524, 0x467704, 0x46786C) and the standard DSP interface.
  * This is a narrow stereo PCM player, not the full CRI voice manager. */
 static void w16(volatile uint8_t *p,uint32_t offset,uint16_t v){*(volatile uint16_t *)(p+offset)=v;}
-static void w32(volatile uint8_t *p,uint32_t offset,uint32_t v){*(volatile uint32_t *)(p+offset)=v;}
+static void w32(volatile uint8_t *p,uint32_t offset,uint32_t v){pq_dsp_write32(p+offset,v);}
 uint32_t pq_dsp_rotate(uint32_t v){return (v<<16)|(v>>16);}
 void pq_dsp_master(volatile uint8_t *m){
     /* Unit volume, two buffers, stereo, soft clipping, no auxiliary buses. */
@@ -25,7 +25,7 @@ void pq_dsp_source(volatile uint8_t *s,uint32_t physical,uint32_t end,uint32_t l
     if(looping&&loop){
         /* Slot zero, queued after the original intro/full track. */
         w32(s,76,pq_dsp_rotate(physical+loop*4u));w32(s,80,pq_dsp_rotate(end-loop));
-        s[90]=0;s[91]=1;w16(s,92,2);w16(s,74,1);
+        w16(s,90,0x0100);w16(s,92,2);w16(s,74,1);
     }
     w32(s,0,0x7e670010u|(looping&&loop?0x80000u:0));
 }
@@ -39,5 +39,5 @@ void pq_dsp_queue(volatile uint8_t *s,uint32_t slot,uint32_t physical,uint32_t f
     for(i=0;i<20u;i+=4u)w32(s,p+i,0);
     w32(s,p,pq_dsp_rotate(physical));w32(s,p+4,pq_dsp_rotate(frames));w16(s,p+16,(uint16_t)id);
     w16(s,74,(uint16_t)(*(volatile uint16_t *)(s+74)|(1u<<slot)));
-    w32(s,0,*(volatile uint32_t *)s|0x80000u);
+    w32(s,0,pq_dsp_read32(s)|0x80000u);
 }
