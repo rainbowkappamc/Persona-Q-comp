@@ -1,0 +1,6 @@
+/llvm/bin/
+/assets/
+/cpk_stored/
+/pq_build_*/
+/pq_boot.*
+__pycache__/
